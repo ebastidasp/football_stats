@@ -1,14 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
-import { App } from 'antd'
 import { knownMatchStatistics } from '../schemas/football'
 import { api, errorMessage, isRequestCancelled } from '../services/api'
 import { isMatchStatisticsEligible } from '../utils/matchPresentation'
 import { useAuth } from './useAuth'
 import { useSignOutOnUnauthorized } from './useSignOutOnUnauthorized'
+import { useToast } from './useToast'
 
 export function useMatchDetails(matchId: number | undefined) {
   const { token, sessionId, user } = useAuth()
-  const { message } = App.useApp()
+  const message = useToast()
   const detailKey = ['private', sessionId, 'football', 'match-detail', matchId] as const
   const match = useQuery({
     queryKey: detailKey,

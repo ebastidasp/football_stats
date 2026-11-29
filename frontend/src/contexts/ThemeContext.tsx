@@ -1,12 +1,14 @@
-import { ConfigProvider, theme as antdTheme } from 'antd'
+import CssBaseline from '@mui/material/CssBaseline'
+import { ThemeProvider as MuiThemeProvider } from '@mui/material/styles'
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
+import { themes } from '../config/theme'
 import { ThemeContext, type Theme } from './theme-context'
 
 const storageKey = 'football-stats.theme'
-const preference = '(prefers-color-scheme: dark)'
+const darkPreference = '(prefers-color-scheme: dark)'
 
 function getSystemTheme(): Theme {
-  if (window.matchMedia && window.matchMedia(preference).matches) {
+  if (window.matchMedia && window.matchMedia(darkPreference).matches) {
     return 'dark'
   }
 
@@ -28,7 +30,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!window.matchMedia) return
-    const media = window.matchMedia(preference)
+    const media = window.matchMedia(darkPreference)
     const listener = (event: MediaQueryListEvent) => setSystemTheme(event.matches ? 'dark' : 'light')
     media.addEventListener('change', listener)
     return () => media.removeEventListener('change', listener)
@@ -38,13 +40,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     document.documentElement.classList.toggle('dark', dark)
     document.documentElement.classList.toggle('light', !dark)
     document.body.dataset.theme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101a15' : '#f6f8f4')
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themes[theme].palette.background.default)
   }, [theme, dark])
 
-  function setTheme(next: Theme) {
+  function setTheme(next: Theme | null) {
     setSavedTheme(next)
     try {
-      localStorage.setItem(storageKey, next)
+      if (next === null) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, next)
     } catch {
       // The theme still works for this page when storage is unavailable.
     }
@@ -55,17 +58,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme }}>
-      <ConfigProvider theme={{
-        algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        token: {
-          colorPrimary: dark ? '#6be4a2' : '#147849',
-          colorPrimaryText: dark ? '#6be4a2' : '#147849',
-          colorTextLightSolid: dark ? '#0a2015' : '#fff',
-          borderRadius: 10,
-          fontFamily: 'system-ui, sans-serif',
-        },
-      }}>{children}</ConfigProvider>
+    <ThemeContext.Provider value={{ theme, savedTheme, setTheme, toggleTheme }}>
+      <MuiThemeProvider theme={themes[theme]}>
+        <CssBaseline />
+        {children}
+      </MuiThemeProvider>
     </ThemeContext.Provider>
   )
 }

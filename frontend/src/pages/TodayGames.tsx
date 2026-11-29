@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Button, Spin } from 'antd'
+import Button from '@mui/material/Button'
+import CircularProgress from '@mui/material/CircularProgress'
+import { Notice } from '../components/common/Notice'
 import { useEffect, useState } from 'react'
 import { useAuth } from '../hooks/useAuth'
 import { MatchTable } from '../components/MatchTable'
@@ -51,10 +53,10 @@ export default function TodayGames() {
       <span className="eyebrow">Fixtures &amp; results</span>
       <h1>Today’s Games</h1>
       <p className="muted">{date} · Kickoff times are shown in your local time. Games are based on the latest data imported into Football Stats.</p>
-      {useMockApi && <Alert type="info" title="Sample data" description="Demo fixtures may not include games for today." />}
+      {useMockApi && <Notice severity="info" title="Sample data">Demo fixtures may not include games for today.</Notice>}
       <section className="table-panel" aria-label="Today’s fixtures">
-        {games.isPending ? <div role="status"><Spin size="small" /> Loading games…</div> : games.isError ? (
-          <><Alert type="error" title="Could not load today’s games." /><Button className="retry-button" onClick={() => void games.refetch()}>Try again</Button></>
+        {games.isPending ? <div role="status"><CircularProgress size={16} aria-hidden="true" /> Loading games…</div> : games.isError ? (
+          <><Notice severity="error" title="Could not load today’s games." /><Button onClick={() => void games.refetch()}>Try again</Button></>
         ) : <ClientPagedRows label="Today’s games pages" rows={games.data} resetKey={day}>
           {(pageRows) => pageRows.length ? <MatchTable rows={pageRows} today /> : <p role="status">No games are stored for today.</p>}
         </ClientPagedRows>}

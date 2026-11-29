@@ -1,4 +1,6 @@
-import { Alert, App, Button } from 'antd'
+import Button from '@mui/material/Button'
+import { Notice } from './common/Notice'
+import { useToast } from '../hooks/useToast'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DownloadInput, LeagueRow } from '../schemas/football'
 import { api, ApiError, errorMessage, isRequestCancelled } from '../services/api'
@@ -55,7 +57,7 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
   onLiveFinished: () => void
   onGrantDenied: () => void
 }) {
-  const { message } = App.useApp()
+  const message = useToast()
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
   const [all, setAll] = useState(false)
@@ -221,7 +223,7 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
           options={[{ value: '', label: 'Select a start year' }, ...seasons.map((year) => ({ value: String(year), label: String(year) }))]} />)}
       <DownloadDatasetField dataset={dataset} disabled={locked} onChange={onDatasetChange} />
     </div>
-    {hasBounds && !validRange && <Alert type="error" title="End season must be the same as or later than start season." />}
+    {hasBounds && !validRange && <Notice severity="error" title="End season must be the same as or later than start season." />}
     <BatchLeaguePicker key={country} country={country} leagues={leagues} all={all} onAllChange={setAll} selected={selectedLeagueIds} disabled={locked}
       onToggle={(id) => {
         const next = new Set(selectedLeagueIds)
@@ -233,11 +235,11 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
       <p role="status" className="muted">{validRange && selectedLeagues.length && catalogRows
         ? savedPairs.size ? `${savedPairs.size} saved league-season pairs will be requested. Unsaved pairs are not requested.` : 'No saved pairs match this selection.'
         : 'Saved export uses only imported pairs. Choose a range and leagues once the saved catalog is loaded.'}</p>
-      <Button type="primary" disabled={locked || !savedPairs.size} onClick={() => startBatch('saved')}>Prepare saved ZIP</Button>
+      <Button variant="contained" disabled={locked || !savedPairs.size} onClick={() => startBatch('saved')}>Prepare saved ZIP</Button>
       {canImport ? <>
-        <Alert type="warning" title={`${liveCount} eligible live league-season pairs`} description={
-          `Only provider-listed leagues and supported years in the selection are included. Live imports refresh and save data, including already imported pairs. Coverage varies and each pair can use several provider requests. Check your quota before starting. Requests run one at a time, up to ${liveChunkSize} pairs per chunk; you decide whether to continue.`} />
-        <Button danger disabled={locked || !liveCount} onClick={() => startBatch('provider')}>Start live imports ({Math.min(liveChunkSize, liveCount)} pairs)</Button>
+        <Notice severity="warning" title={`${liveCount} eligible live league-season pairs`}>{
+          `Only provider-listed leagues and supported years in the selection are included. Live imports refresh and save data, including already imported pairs. Coverage varies and each pair can use several provider requests. Check your quota before starting. Requests run one at a time, up to ${liveChunkSize} pairs per chunk; you decide whether to continue.`}</Notice>
+        <Button color="error" disabled={locked || !liveCount} onClick={() => startBatch('provider')}>Start live imports ({Math.min(liveChunkSize, liveCount)} pairs)</Button>
       </> : <p className="muted">Live batch export is unavailable unless the server confirms live import access.</p>}
     </div>
     {batch && <section className="batch-result" aria-labelledby="batch-result-title">
@@ -248,7 +250,7 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
         {running ? progress.ready : batch.files.length} ready, {running ? progress.failed : batch.failures.length} failed, {batch.cancelled} cancelled, {remaining} {batch.phase === 'finished' ? 'skipped' : 'not yet requested'} (of {batch.pairs.length}).
         {paused && ' Paused between live chunks.'}
       </p>
-      {batch.reason && <Alert type="warning" title={batch.reason} />}
+      {batch.reason && <Notice severity="warning" title={batch.reason} />}
       {batch.failures.length > 0 && !running && <details>
         <summary>Failed pairs ({batch.failures.length})</summary>
         <ul>{batch.failures.map(({ pair, message }) => <li key={`${pair.league.id}:${pair.season}`}>{describePair(pair)}: {message}</li>)}</ul>
@@ -256,15 +258,15 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
       <div className="download-actions">
         {running && <Button onClick={() => active.current?.abort()}>Cancel batch</Button>}
         {paused && <>
-          <Button danger disabled={!canImport || packing} onClick={() => void run(batch)}>Continue live imports ({Math.min(liveChunkSize, remaining)} pairs)</Button>
+          <Button color="error" disabled={!canImport || packing} onClick={() => void run(batch)}>Continue live imports ({Math.min(liveChunkSize, remaining)} pairs)</Button>
           <Button disabled={packing} onClick={() => {
             setBatch({ ...batch, phase: 'finished', reason: 'Batch ended before the remaining pairs were requested.' })
             onBusyChange(false)
           }}>End batch</Button>
         </>}
-        {!running && batch.files.length > 0 && <Button type="primary" loading={packing} onClick={() => void downloadZip()}>Download ZIP ({batch.files.length} files)</Button>}
+        {!running && batch.files.length > 0 && <Button variant="contained" loading={packing} onClick={() => void downloadZip()}>Download ZIP ({batch.files.length} files)</Button>}
       </div>
-      {archiveError && <Alert type="error" title="Could not create the ZIP" description={archiveError} />}
+      {archiveError && <Notice severity="error" title="Could not create the ZIP">{archiveError}</Notice>}
       {!running && batch.files.length > 0 && <p className="muted">Download the successful files before starting a new batch or leaving this page.</p>}
     </section>}
   </div>

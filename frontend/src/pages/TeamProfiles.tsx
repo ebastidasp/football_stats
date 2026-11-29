@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Alert } from 'antd'
+import { Notice } from '../components/common/Notice'
 import { useSearchParams } from 'react-router-dom'
 import { MatchResults } from '../components/MatchResults'
 import { ClientPagedRows } from '../components/common/ClientPagedRows'
@@ -76,7 +76,7 @@ export default function TeamProfiles() {
     {teams.isPending && <p role="status">Loading team choices…</p>}
     {teams.isError && <RequestError title="Could not load team choices" error={teams.error} retry={() => void teams.refetch()} />}
     {teams.isSuccess && !allChoices.length && <p role="status">No imported teams are available.</p>}
-    {requested !== null && !teamId && <Alert type="error" title="Invalid team ID." description="Choose a team from the list." />}
+    {requested !== null && !teamId && <Notice severity="error" title="Invalid team ID.">Choose a team from the list.</Notice>}
     {teamId && (profile.isPending ? <p role="status">Loading team profile…</p> : profile.isError
       ? <RequestError title="Could not load team profile" error={profile.error} retry={() => void profile.refetch()} />
       : data && <>

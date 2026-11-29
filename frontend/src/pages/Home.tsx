@@ -1,4 +1,5 @@
-import { ArrowRightOutlined } from '@ant-design/icons'
+import ArrowForward from '@mui/icons-material/ArrowForward'
+import Button from '@mui/material/Button'
 import { Link } from 'react-router-dom'
 import { leagues } from '../constants/leagues'
 
@@ -10,7 +11,10 @@ export function Home() {
           <span className="eyebrow">The football stats hub</span>
           <h1>Follow the game.<br /> <em>Know the numbers.</em></h1>
           <p>Download match or team data as CSV for any league imported into Football Stats, wherever it’s played.</p>
-          <div className="hero-actions"><Link className="pill" to="/signup">Get started <ArrowRightOutlined /></Link><Link className="pill secondary" to="/about">About Football Stats</Link></div>
+          <div className="hero-actions">
+            <Button component={Link} to="/signup" variant="contained" endIcon={<ArrowForward />} sx={{ borderRadius: '999px' }}>Get started</Button>
+            <Button component={Link} to="/about" sx={{ borderRadius: '999px' }}>About Football Stats</Button>
+          </div>
         </div>
         <div className="pitch" aria-hidden="true"><div className="pitch-lines"><div className="pitch-circle" /><div className="pitch-box top" /><div className="pitch-box bottom" /><i className="pitch-dot dot-one" /><i className="pitch-dot dot-two" /><i className="pitch-dot dot-three" /></div><span>01 / THE PITCH</span></div>
       </section>

@@ -1,4 +1,5 @@
-import { Alert, Button, Spin } from 'antd'
+import Button from '@mui/material/Button'
+import CircularProgress from '@mui/material/CircularProgress'
 import { lazy, Suspense } from 'react'
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
@@ -8,6 +9,7 @@ import { DashboardLayout } from '../components/DashboardLayout'
 import { About } from '../pages/About'
 import { Home } from '../pages/Home'
 import ThemeToggle from '../components/common/ThemeToggle'
+import { Notice } from '../components/common/Notice'
 
 const AuthPage = lazy(() => import('../pages/AuthPage'))
 const Dashboard = lazy(() => import('../pages/Dashboard'))
@@ -23,10 +25,10 @@ const dashboardPaths = new Set(['/dashboard', '/dashboard/downloads', '/dashboar
 function SessionGate({ guest = false }: { guest?: boolean }) {
   const { user, checking, sessionError, retrySession, signOut, sessionId } = useAuth()
   const location = useLocation()
-  if (checking) return <div className="status" role="status"><Spin /> Checking your session…</div>
+  if (checking) return <div className="status" role="status"><CircularProgress size={20} aria-hidden="true" /> Checking your session…</div>
   if (sessionError) return (
     <div className="status">
-      <Alert type="error" title="Could not verify your session." />
+      <Notice severity="error" title="Could not verify your session." />
       <Button onClick={retrySession}>Try again</Button>
       <Button onClick={signOut}>Clear session</Button>
     </div>
@@ -46,7 +48,7 @@ function AdminGate() {
   const { user } = useAuth()
   return user?.role === 'admin' ? <Outlet /> : <>
     <h1>Access denied</h1>
-    <Alert type="error" title="Only administrators can manage user access." />
+    <Notice severity="error" title="Only administrators can manage user access." />
     <NavLink to="/dashboard">Back to Overview</NavLink>
   </>
 }
@@ -59,13 +61,13 @@ function PublicLayout() {
         <div className="wrap header-inner">
           <Brand />
           <nav aria-label="Main navigation" className="public-nav">
-            <NavLink to="/" end>Home</NavLink>
-            <NavLink to="/about">About</NavLink>
+            <Button component={NavLink} variant="text" to="/" end>Home</Button>
+            <Button component={NavLink} variant="text" to="/about">About</Button>
           </nav>
           <div className="header-actions">
             <ThemeToggle />
-            <NavLink to="/login">Log in</NavLink>
-            <NavLink className="pill" to="/signup">Sign up</NavLink>
+            <Button component={NavLink} variant="text" to="/login">Log in</Button>
+            <Button component={NavLink} variant="contained" to="/signup" sx={{ borderRadius: '999px' }}>Sign up</Button>
           </div>
         </div>
       </header>
@@ -77,7 +79,7 @@ function PublicLayout() {
 
 export function AppRoutes() {
   return (
-    <Suspense fallback={<div className="status" role="status"><Spin /> Loading page…</div>}>
+    <Suspense fallback={<div className="status" role="status"><CircularProgress size={20} aria-hidden="true" /> Loading page…</div>}>
       <Routes>
         <Route element={<SessionGate guest />}>
           <Route element={<PublicLayout />}>

@@ -15,7 +15,7 @@ export async function chooseOption(control: Locator, label: string) {
 }
 
 export function selectedLabel(control: Locator, label: string) {
-  return control.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " searchable-field ")][1]').getByTitle(label, { exact: true })
+  return control.and(control.page().locator(`input[value=${JSON.stringify(label)}]`))
 }
 
 export async function expectOptions(control: Locator, labels: string[] | number) {

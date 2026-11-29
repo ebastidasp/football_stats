@@ -14,9 +14,9 @@ import jwt from 'jsonwebtoken'
 import { Op } from 'sequelize'
 import { createApp } from '../src/app.js'
 import { databaseConfig, footballImportConfig } from '../src/config.js'
+import { countryTiersV1 } from '../src/data/api-football-league-tiers-v1.js'
 import { assertDatabaseReady, createDatabase, databaseError, lockFootballWrites } from '../src/database.js'
 import { createApiFootballClient, type ApiFootballClient } from '../src/services/api-football.client.js'
-import { tierByLeagueId } from '../src/services/elo-tiers.js'
 import { createFootballSyncService } from '../src/services/football-sync.service.js'
 
 const cliEntry = createRequire(import.meta.url).resolve('sequelize-cli/lib/sequelize')
@@ -28,10 +28,12 @@ const eloMigration = '20261128222858-team-elo.ts'
 const accessMigration = '20261128222900-account-access-and-team-history.ts'
 const statsMigration = '20261129011110-match-shot-and-corner-counts.ts'
 const snapshotsMigration = '20261129014627-add-match-elo-snapshots.ts'
+const tiersMigration = '20261129134539-add-league-tiers.ts'
+const tierBackfill = '20261129135919-backfill-league-tiers.ts'
 const adminSeeder = '20261128222900-administrator.ts'
 const leagueSeeder = '20261128225637-football-league-catalog.ts'
 const legacyCliMigrations = [initialMigration, eloMigration, accessMigration]
-const migrations = [...legacyCliMigrations, statsMigration, snapshotsMigration]
+const migrations = [...legacyCliMigrations, statsMigration, snapshotsMigration, tiersMigration, tierBackfill]
 const cjs = (name: string) => name.replace(/\.ts$/, '.cjs')
 const statColumns = ['home_shots', 'away_shots', 'home_corners', 'away_corners'] as const
 const unknownStats = { home_shots: null, away_shots: null, home_corners: null, away_corners: null }
@@ -48,6 +50,51 @@ async function apiJson(response: Response) {
 async function checkedInCatalog(): Promise<{ id: number; name: string; country: string; logo_url: string | null }[]> {
   return JSON.parse(await readFile(new URL('../seeders/football-league-catalog.json', import.meta.url), 'utf8'))
 }
+
+const bundledTiers = Object.entries(countryTiersV1).flatMap(([country, pyramids]) =>
+  Object.entries(pyramids).flatMap(([pyramid, levels]) => Object.entries(levels).flatMap(([tier, ids]) =>
+    ids.map((league_id: number) => ({ league_id, country, pyramid, tier: Number(tier) })))),
+).sort((a, b) => a.league_id - b.league_id)
+
+test('bundled tier IDs belong to their catalog country and cover all non-exempt federations', async () => {
+  const catalog = await checkedInCatalog()
+  const byId = new Map(catalog.map((entry) => [entry.id, entry]))
+  const excludedCountries = {
+    Crimea: [870], // Regional competition with no established rank in an eligible pyramid.
+    Liechtenstein: [761], // Domestic cup only; the clubs play league football in Switzerland.
+  }
+  const catalogCountries = new Set(catalog.filter(({ country }) => country !== 'World').map(({ country }) => country))
+  for (const [country, ids] of Object.entries(excludedCountries)) {
+    assert.deepEqual(catalog.filter((entry) => entry.country === country).map(({ id }) => id), ids)
+    assert.ok(catalogCountries.delete(country))
+  }
+  assert.deepEqual(new Set(Object.keys(countryTiersV1)), catalogCountries)
+  assert.equal(catalogCountries.size, 168)
+  const seen = new Map<number, number>()
+  for (const { league_id, tier, country } of bundledTiers) {
+    assert.ok(Number.isSafeInteger(league_id) && league_id > 0)
+    assert.ok(Number.isSafeInteger(tier) && tier > 0)
+    assert.equal(byId.get(league_id)?.country, country, `Wrong country or missing ID: ${league_id}`)
+    assert.ok(!seen.has(league_id), `Duplicate tier ID: ${league_id}`)
+    seen.set(league_id, tier)
+  }
+  for (const country of catalogCountries) assert.ok(bundledTiers.some((row) => row.country === country && row.pyramid === 'men' && row.tier === 1), country)
+  assert.equal(bundledTiers.length, 614)
+  const women = bundledTiers.filter((row) => row.pyramid === 'women')
+  assert.equal(women.length, 38)
+  assert.equal(new Set(women.map((row) => row.country)).size, 32)
+  assert.ok(women.some(({ league_id, tier }) => league_id === 699 && tier === 2))
+
+  // Absolute ranks, parallel branches, regional groups, separate women's levels and split-season aliases.
+  for (const [id, tier] of [[39, 1], [52, 8], [984, 6], [699, 2], [131, 3], [134, 3], [133, 5],
+    [76, 4], [74, 1], [946, 3], [213, 4], [875, 4], [439, 5], [1034, 2], [1087, 2], [245, 3],
+    [1253, 3], [413, 2], [1196, 2], [923, 3], [1182, 1], [497, 4], [250, 1], [252, 1], [1056, 1], [1130, 1]]) {
+    assert.equal(seen.get(id), tier, `Expected tier for ${byId.get(id)?.name} (${id})`)
+  }
+  for (const id of [1, 2, 45, 528, 702, 906, 77, 761, 870, 503, 258, 189, 437, 992, 1235, 1254, 256, 1117]) {
+    assert.ok(byId.has(id) && !seen.has(id), `Expected ${id} to be excluded`)
+  }
+})
 
 async function embeddedDatabase(t: TestContext) {
   const pg = await PGlite.create()
@@ -112,7 +159,7 @@ test('unified seed command requires migrations, preserves catalog data and permi
   assert.deepEqual(await db.sequelize.getQueryInterface().showAllTables(), [])
   await db.cli(['db:migrate'])
 
-  const { League, LeagueSeason, User } = db.models
+  const { League, LeagueTier, LeagueSeason, User } = db.models
   for (const invalid of [
     { ADMIN_EMAIL: adminEnv.ADMIN_EMAIL },
     { ADMIN_PASSWORD: adminEnv.ADMIN_PASSWORD },
@@ -139,14 +186,20 @@ test('unified seed command requires migrations, preserves catalog data and permi
   await db.seed()
   assert.deepEqual(await leagues(), expected)
   assert.equal(await User.count(), 0)
+  assert.equal(await LeagueTier.count(), bundledTiers.length)
 
   // Simulate a live import updating a row originally inserted by the catalog.
   const refreshed = expected.find(({ id }) => id !== live.id && id !== outsideCatalog.id)!
   refreshed.name = 'Refreshed name'
   await League.update({ name: refreshed.name }, { where: { id: refreshed.id } })
+  const tiers = () => LeagueTier.findAll({ raw: true, order: ['league_id'] })
+  await LeagueTier.update({ tier: 4 }, { where: { league_id: live.id } })
+  const beforeSeed = await tiers()
   await db.seed({ ADMIN_EMAIL: '', ADMIN_PASSWORD: '' })
   assert.deepEqual(await leagues(), expected)
   assert.equal(await User.count(), 0)
+  assert.deepEqual(await tiers(), beforeSeed)
+  await LeagueTier.update({ tier: null }, { where: { league_id: live.id } })
 
   const regular = (await User.create({ id: randomUUID(), name: 'Regular', email: 'regular@example.test',
     password_hash: randomUUID(), role: 'user' })).get()
@@ -173,6 +226,7 @@ test('unified seed command requires migrations, preserves catalog data and permi
   await assert.rejects(db.cli(['db:seed:undo', '--seed', leagueSeeder]), /cannot be undone automatically/)
   assert.deepEqual(await leagues(), expected)
   assert.deepEqual(await LeagueSeason.findAll({ raw: true }), [season])
+  assert.deepEqual(await tiers(), beforeSeed.map((row) => row.league_id === live.id ? { ...row, tier: null } : row))
 })
 
 test('CLI adopts legacy v1 and backfills existing teams in kickoff order', async (t) => {
@@ -186,8 +240,8 @@ test('CLI adopts legacy v1 and backfills existing teams in kickoff order', async
   await query.bulkInsert('users', [{
     id: existingId, name: 'Existing', email: 'existing@example.test', password_hash: randomUUID(),
   }])
-  const season = { league_id: 39, season: 2023 }
-  await League.create({ id: 39, name: 'Premier League', country: 'England' })
+  const season = { league_id: 40, season: 2023 }
+  await League.create({ id: 40, name: 'Championship', country: 'England' })
   await LeagueSeason.create(season)
   await Team.bulkCreate([{ id: 1, name: 'Home' }, { id: 2, name: 'Away' }, { id: 3, name: 'Unrated' }],
     { fields: ['id', 'name'], returning: false })
@@ -236,9 +290,9 @@ test('CLI adopts all recorded legacy versions without changing stored data', asy
   assert.match((await db.cli(['db:migrate'])).stdout, /No migrations were executed/)
 })
 
-test('CLI upgrades .cjs history and the match-stat schema without replay or data changes', async (t) => {
+test('CLI upgrades .cjs history, match schema and tiers without replay or replacing stored data', async (t) => {
   const db = await embeddedDatabase(t)
-  const { Migration, SchemaMigration, League, LeagueSeason, Membership, Match, Team, User } = db.models
+  const { Migration, SchemaMigration, League, LeagueTier, LeagueSeason, Membership, Match, Team, User } = db.models
   await db.cli(['db:migrate', '--to', accessMigration])
   // The old CLI applied the same DDL but recorded these filenames instead.
   for (const name of legacyCliMigrations) await Migration.update({ name: cjs(name) }, { where: { name } })
@@ -249,7 +303,8 @@ test('CLI upgrades .cjs history and the match-stat schema without replay or data
   const pair = { league_id: 40, season: 2023 }
   const fixture = { ...pair, id: 10, kickoff_at: new Date('2023-08-12T12:00:00Z'), status: 'FT',
     home_team_id: 1, away_team_id: 2, home_goals: 2, away_goals: 1, venue_id: null, round: null }
-  await League.create({ id: 40, name: 'Championship', country: 'England' })
+  const storedLeague = { id: 40, name: 'Stored Championship', country: 'England', logo_url: 'https://example.test/40.png' }
+  await League.create(storedLeague)
   await LeagueSeason.create(pair)
   await Team.create({ id: 2, name: 'Away' })
   await Membership.bulkCreate([1, 2].map((team_id) => ({ ...pair, team_id })))
@@ -292,11 +347,27 @@ test('CLI upgrades .cjs history and the match-stat schema without replay or data
   await assert.rejects(Match.update({ home_shots: 1.5 }, { where: { id: fixture.id } }), /Validation isInt/)
   const stats = { home_shots: 0, away_shots: 7, home_corners: 2, away_corners: 0 }
   await Match.update(stats, { where: { id: fixture.id } })
-  assert.match((await db.cli(['db:migrate'])).stdout, /add-match-elo-snapshots: migrated/)
+  assert.match((await db.cli(['db:migrate', '--to', snapshotsMigration])).stdout, /add-match-elo-snapshots: migrated/)
+  await assert.rejects(assertDatabaseReady(db), /db:migrate/)
+  assert.match((await db.cli(['db:migrate', '--to', tiersMigration])).stdout, /add-league-tiers: migrated/)
+  assert.equal(await LeagueTier.count(), 0)
+  await assert.rejects(assertDatabaseReady(db), /db:migrate/)
+  const priorTiers = [{ league_id: 39, tier: null }, { league_id: pair.league_id, tier: 4 }, { league_id: 45, tier: 2 }]
+  await LeagueTier.bulkCreate(priorTiers)
+  const upgrade = (await db.cli(['db:migrate'])).stdout
+  assert.match(upgrade, /backfill-league-tiers: migrated/)
+  assert.doesNotMatch(upgrade, /add-league-tiers: migrating/)
   const { stdout } = await db.cli(['db:migrate:status'])
   for (const name of migrations) assert.ok(stdout.includes(`up ${name}`))
   assert.deepEqual((await Migration.findAll({ order: ['name'] })).map((row) => row.get().name), migrations)
   await assertDatabaseReady(db)
+  assert.deepEqual(await League.findAll({ raw: true }), [storedLeague])
+  assert.equal(await LeagueTier.count(), bundledTiers.length + 1)
+  assert.equal((await LeagueTier.findByPk(41))!.get().tier, 3)
+  async function assertPriorTiers() {
+    assert.deepEqual(await LeagueTier.findAll({ where: { league_id: [39, 40, 45] }, raw: true, order: ['league_id'] }), priorTiers)
+  }
+  await assertPriorTiers()
   assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, ...unknownElo })
   assert.deepEqual((await Team.findByPk(team.id))!.get(), team)
   const withSnapshots = await query.describeTable('matches')
@@ -304,10 +375,24 @@ test('CLI upgrades .cjs history and the match-stat schema without replay or data
     assert.equal(withSnapshots[column].type, 'DOUBLE PRECISION')
     assert.equal(withSnapshots[column].allowNull, true)
   }
+  assert.match((await db.cli(['db:migrate'])).stdout, /No migrations were executed/)
+  await assertPriorTiers()
   await db.rebuildElo()
-  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, home_elo: 1350, away_elo: 1350 })
+  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, home_elo: 1050, away_elo: 1050 })
   await assert.rejects(db.cli(['db:migrate:undo']), /DISPOSABLE_DB_UNDO/)
   const undoEnv = { DISPOSABLE_DB_UNDO: db.sequelize.getDatabaseName() }
+  await db.cli(['db:migrate:undo'], undoEnv)
+  assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${tierBackfill}`))
+  assert.equal(await LeagueTier.count(), bundledTiers.length + 1)
+  await assertPriorTiers()
+  await db.cli(['db:migrate'])
+  await assertPriorTiers()
+  await db.cli(['db:migrate:undo'], undoEnv)
+  await db.cli(['db:migrate:undo'], undoEnv)
+  assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${tiersMigration}`))
+  assert.equal(await query.tableExists('league_tiers'), false)
+  assert.deepEqual(await League.findAll({ raw: true }), [storedLeague])
+  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, home_elo: 1050, away_elo: 1050 })
   await db.cli(['db:migrate:undo'], undoEnv)
   assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${snapshotsMigration}`))
   const afterSnapshotsUndo = await query.describeTable('matches')
@@ -320,6 +405,7 @@ test('CLI upgrades .cjs history and the match-stat schema without replay or data
   for (const column of statColumns) assert.equal(columnsAfterUndo[column], undefined)
   await assert.rejects(db.rebuildElo(), /db:migrate/)
   await db.cli(['db:migrate'])
+  assert.equal(await LeagueTier.count(), bundledTiers.length)
   assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...unknownStats, ...unknownElo })
 })
 
@@ -373,45 +459,37 @@ test('CLI can undo converted history and reapply migrations on a disposable data
   await assertDatabaseReady(db)
 })
 
-test('Elo tier registry references snapshot IDs for supported domestic pyramids only', async () => {
-  const catalog = new Set((await checkedInCatalog()).map(({ id }) => id))
-  for (const id of tierByLeagueId.keys()) assert.ok(catalog.has(id), `missing catalog ID ${id}`)
-  for (const [id, tier] of [[39, 1], [40, 2], [41, 3], [42, 4], [43, 5], [50, 6], [83, 4], [875, 4],
-    [942, 3], [67, 4], [492, 3], [865, 3], [76, 4], [116, 1], [117, 2], [118, 3], [164, 1], [165, 2], [166, 3],
-    [362, 1], [361, 2], [367, 1], [366, 2]]) assert.equal(tierByLeagueId.get(id), tier, `tier for league ${id}`)
-  for (const id of [1, 2, 45, 49, 65, 137, 143, 241, 486, 491, 562, 661, 671, 702, 815]) {
-    assert.equal(tierByLeagueId.has(id), false, `unexpected tier for league ${id}`)
-  }
-})
-
-test('offline Elo rebuild seeds the four newly supported second divisions at 1350', async (t) => {
+test('fresh migrations load exactly the bundled tiers before league import and accept operator tiers', async (t) => {
   const db = await embeddedDatabase(t)
   await db.cli(['db:migrate'])
-  const { League, LeagueSeason, Team, Membership, Match } = db.models
-  const catalog = new Map((await checkedInCatalog()).map((league) => [league.id, league]))
-  const pairs = [[116, 117], [164, 165], [362, 361], [367, 366]] as const
-  for (const [topId, secondId] of pairs) {
-    await League.bulkCreate([catalog.get(topId)!, catalog.get(secondId)!])
-    const top = { league_id: topId, season: 2024 }
-    const second = { league_id: secondId, season: 2023 }
-    await LeagueSeason.bulkCreate([top, second])
-    const home = secondId * 2
-    const away = home + 1
-    await Team.bulkCreate([{ id: home, name: `Club ${home}` }, { id: away, name: `Club ${away}` }])
-    await Membership.bulkCreate([
-      { ...top, team_id: home }, // Later promotion does not change the starting tier.
-      { ...second, team_id: home },
-      { ...second, team_id: away },
-    ])
-    await Match.create({ ...second, id: secondId, kickoff_at: new Date('2023-08-12T12:00:00Z'), status: 'FT',
-      home_team_id: home, away_team_id: away, home_goals: 1, away_goals: 0 })
-  }
+  const { League, LeagueTier } = db.models
+  assert.equal(await League.count(), 0)
+  assert.deepEqual(await LeagueTier.findAll({ raw: true, order: ['league_id'] }),
+    bundledTiers.map(({ league_id, tier }) => ({ league_id, tier })))
+  const managedTier = { league_id: 2_147_483_647, tier: 2 }
+  await LeagueTier.create(managedTier)
+  await assert.rejects(db.sequelize.getQueryInterface().bulkUpdate('league_tiers', { tier: 0 }, { league_id: managedTier.league_id }),
+    (error) => databaseError(error).code === '23514')
+  assert.deepEqual(await LeagueTier.findByPk(managedTier.league_id, { raw: true }), managedTier)
+})
+
+test('offline Elo rebuild starts a promoted club at its earlier database tier', async (t) => {
+  const db = await embeddedDatabase(t)
+  await db.cli(['db:migrate'])
+  const { League, LeagueTier, LeagueSeason, Team, Membership, Match } = db.models
+  const top = { league_id: 2_000_000_001, season: 2024 }
+  const second = { league_id: 2_000_000_002, season: 2023 }
+  await LeagueTier.bulkCreate([{ league_id: top.league_id, tier: 1 }, { league_id: second.league_id, tier: 2 }])
+  await League.bulkCreate([top, second].map(({ league_id: id }) => ({ id, name: `Test league ${id}`, country: 'Test country' })))
+  await LeagueSeason.bulkCreate([top, second])
+  await Team.bulkCreate([{ id: 1, name: 'Home' }, { id: 2, name: 'Away' }])
+  await Membership.bulkCreate([{ ...top, team_id: 1 }, { ...second, team_id: 1 }, { ...top, team_id: 2 }])
+  await Match.create({ ...top, id: 1, kickoff_at: new Date('2024-08-12T12:00:00Z'), status: 'FT',
+    home_team_id: 1, away_team_id: 2, home_goals: 1, away_goals: 0 })
 
   await db.rebuildElo()
-  for (const [, secondId] of pairs) {
-    const snapshot = await Match.findByPk(secondId, { attributes: ['home_elo', 'away_elo'], raw: true })
-    assert.deepEqual(snapshot, { home_elo: 1350, away_elo: 1350 }, `first pre-match Elo for league ${secondId}`)
-  }
+  const snapshot = await Match.findByPk(1, { attributes: ['home_elo', 'away_elo'], raw: true })
+  assert.deepEqual(snapshot, { home_elo: 1350, away_elo: 1500 })
 })
 
 test('sync and the offline command replay tiers from earliest recognized memberships without promotion resets', async (t) => {
@@ -469,6 +547,50 @@ test('sync and the offline command replay tiers from earliest recognized members
   assert.match((await db.rebuildElo()).stdout, /Team Elo rebuilt/)
   assert.deepEqual(await readRatings(), rebuilt)
   assert.deepEqual(await Match.findAll({ raw: true, order: ['id'] }), fixtures)
+})
+
+test('sync links tiers by provider ID and replay picks up database edits and cleared tiers', async (t) => {
+  const db = await embeddedDatabase(t)
+  await db.cli(['db:migrate'])
+  const { League, LeagueTier, Match, Team } = db.models
+  const leagueId = 40
+  const season = 2023
+  const home = { id: 1, name: 'Home' }
+  const away = { id: 2, name: 'Away' }
+  let name = 'Championship' // Name, country and league type don't establish a tier either.
+  const sync = createFootballSyncService(db, async (endpoint) => {
+    switch (endpoint) {
+      case 'leagues': return [{ league: { id: leagueId, name, type: 'League' }, country: { name: 'England' }, seasons: [{ year: season }] }]
+      case 'teams': return [{ team: home }, { team: away }]
+      case 'fixtures': return [{ fixture: { id: 1, date: '2023-08-12T12:00:00Z', status: { short: 'FT' } },
+        league: { id: leagueId, season }, teams: { home, away }, goals: { home: 1, away: 0 } }]
+      default: throw new Error(`Unexpected endpoint: ${endpoint}`)
+    }
+  })
+  async function assertRatings(startingElo: number) {
+    assert.deepEqual(await Match.findByPk(1, { attributes: ['home_elo', 'away_elo'], raw: true }),
+      { home_elo: startingElo, away_elo: startingElo })
+    assert.equal((await Team.findByPk(home.id))!.get().elo, startingElo + 16)
+  }
+
+  await sync(leagueId, season)
+  assert.equal((await LeagueTier.findByPk(leagueId))!.get().tier, 2)
+  await assertRatings(1350)
+  await LeagueTier.update({ tier: 3 }, { where: { league_id: leagueId } })
+  await db.rebuildElo()
+  await assertRatings(1200)
+
+  await LeagueTier.update({ tier: 4 }, { where: { league_id: leagueId } })
+  name = 'Renamed competition'
+  await sync(leagueId, season)
+  assert.equal((await League.findByPk(leagueId))!.get().name, name)
+  assert.equal((await LeagueTier.findByPk(leagueId))!.get().tier, 4)
+  await assertRatings(1050)
+
+  await LeagueTier.update({ tier: null }, { where: { league_id: leagueId } })
+  await sync(leagueId, season)
+  assert.equal((await LeagueTier.findByPk(leagueId))!.get().tier, null)
+  await assertRatings(1500)
 })
 
 test('migration, JWT-protected HTTP routes, import updates and SQL rollback', async (t) => {

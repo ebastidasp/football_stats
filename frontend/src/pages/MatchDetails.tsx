@@ -1,4 +1,5 @@
-import { Alert, Button } from 'antd'
+import Button from '@mui/material/Button'
+import { Notice } from '../components/common/Notice'
 import { useEffect, useRef } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { TeamLogo } from '../components/TeamLogo'
@@ -48,8 +49,8 @@ export default function MatchDetails() {
     {data ? <Link to={{ pathname: `/dashboard/leagues/${data.leagueId}`, search: fromLeague ? previousSearch.toString() : `season=${data.season}` }}
       state={fromLeague ? { overview: state.overview } : undefined}>Back to league results</Link>
       : <Link to="/dashboard">Back to Overview</Link>}
-    {!matchId || status === 400 ? <Alert type="error" title="Invalid match ID." />
-      : status === 404 ? <Alert type="warning" title="Match not found." description="No saved fixture has this ID." />
+    {!matchId || status === 400 ? <Notice severity="error" title="Invalid match ID." />
+      : status === 404 ? <Notice severity="warning" title="Match not found.">No saved fixture has this ID.</Notice>
         : match.isPending ? <p role="status">Loading match details…</p>
           : match.isError ? <RequestError title="Could not load match details" error={match.error} retry={() => void match.refetch()} />
             : data && <>

@@ -1,6 +1,9 @@
-import { DownloadOutlined } from '@ant-design/icons'
+import DownloadOutlined from '@mui/icons-material/DownloadOutlined'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Spin } from 'antd'
+import Button from '@mui/material/Button'
+import CircularProgress from '@mui/material/CircularProgress'
+import { Notice } from '../components/common/Notice'
+import { useToast } from '../hooks/useToast'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import BatchDownloads from '../components/BatchDownloads'
 import DownloadDatasetField from '../components/DownloadDatasetField'
@@ -13,7 +16,7 @@ import type { DownloadInput } from '../schemas/football'
 
 export default function Downloads() {
   const { token, user, sessionId, signOut } = useAuth()
-  const { message } = App.useApp()
+  const message = useToast()
   const queryClient = useQueryClient()
   const footballKey = ['private', sessionId, 'football']
   const [country, setCountry] = useState('')
@@ -148,10 +151,10 @@ export default function Downloads() {
       <span className="eyebrow">Data exports</span>
       <h1>Download league data</h1>
       <p className="muted">Choose a season start year, league, and data type. Live imports fetch and save fresh data before downloading; provider coverage varies by league and season. You can also download data that’s already saved. Team exports include current Elo ratings.</p>
-      {useMockApi && <Alert type="info" title="Sample data" description="Downloads in demo mode contain illustrative data." />}
+      {useMockApi && <Notice severity="info" title="Sample data">Downloads in demo mode contain illustrative data.</Notice>}
       <section className="table-panel" aria-labelledby="export-options">
         <h2 id="export-options">Export options</h2>
-        {choicesPending && <div role="status"><Spin size="small" /> Loading league and season choices…</div>}
+        {choicesPending && <div role="status"><CircularProgress size={16} aria-hidden="true" /> Loading league and season choices…</div>}
         {catalog.isError && <p>Could not load the league catalog. <Button size="small" loading={catalog.isFetching} onClick={() => void catalog.refetch()}>Retry league catalog</Button></p>}
         {options.isError && <p>Could not load import options. Already imported data can still be downloaded. <Button size="small" loading={options.isFetching} onClick={() => void options.refetch()}>Retry import options</Button></p>}
         <div className="download-fields">
@@ -188,12 +191,12 @@ export default function Downloads() {
           </div>
           <p id="download-pair-status" className="muted" role="status" hidden={!pairStatus || downloading}>{pairStatus}</p>
           <div className="download-actions">
-            <Button type="primary" htmlType="submit" aria-describedby={!downloading ? 'download-pair-status' : undefined} icon={<DownloadOutlined aria-hidden="true" />} disabled={!source || downloading} loading={pendingSource !== null && pendingSource === source}>Download CSV</Button>
+            <Button variant="contained" type="submit" aria-describedby={!downloading ? 'download-pair-status' : undefined} startIcon={<DownloadOutlined />} disabled={!source || downloading} loading={pendingSource !== null && pendingSource === source}>Download CSV</Button>
             {saved && source !== 'saved' && <Button disabled={downloading} onClick={() => void download('saved')}>Download saved CSV</Button>}
           </div>
           {pendingSource && <p className="download-status muted" role="status">{pendingSource === 'provider' ? (canImport ? 'Fetching and saving provider data…' : 'Checking provider import availability…') : 'Preparing saved CSV…'}</p>}
           {downloadStarted && <p className="download-status muted" role="status">Download started.</p>}
-          {error && <Alert type="error" title="Download failed" description={error} />}
+          {error && <Notice severity="error" title="Download failed">{error}</Notice>}
         </form>
       </section>
     </>

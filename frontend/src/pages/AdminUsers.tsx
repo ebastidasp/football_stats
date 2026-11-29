@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { App, Button, Table, type TableColumnsType } from 'antd'
+import Button from '@mui/material/Button'
 import { useLayoutEffect, useRef } from 'react'
 import { TablePagination } from '../components/common/TablePagination'
 import { RequestError } from '../components/common/RequestError'
+import { DataTable, type Column } from '../components/common/DataTable'
+import { useToast } from '../hooks/useToast'
 import { useAuth } from '../hooks/useAuth'
 import { keepPageMetadata, useServerPagination } from '../hooks/useServerPagination'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
@@ -13,7 +15,7 @@ export default function AdminUsers() {
   const { token, sessionId, signOut } = useAuth()
   const client = useQueryClient()
   const pagination = useServerPagination()
-  const { message } = App.useApp()
+  const message = useToast()
   const active = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => active.current?.abort(), [sessionId, token])
   const usersKey = ['private', sessionId, 'admin-users']
@@ -53,12 +55,12 @@ export default function AdminUsers() {
   }
   pagination.clamp(users.isPlaceholderData ? undefined : users.data?.total)
 
-  const columns: TableColumnsType<User> = [
-    { title: 'Name', dataIndex: 'name' },
-    { title: 'Email', dataIndex: 'email' },
-    { title: 'Role', dataIndex: 'role', render: (role: User['role']) => role === 'admin' ? 'Admin' : 'User' },
-    { title: 'Live import access', render: (_, row) => row.role === 'admin' ? 'Implicit (admin)' : row.canImportFootball ? 'Granted' : 'Not granted' },
-    { title: 'Action', render: (_, row) => {
+  const columns: Column<User>[] = [
+    { key: 'name', heading: 'Name', cell: (row) => row.name },
+    { key: 'email', heading: 'Email', cell: (row) => row.email },
+    { key: 'role', heading: 'Role', cell: (row) => row.role === 'admin' ? 'Admin' : 'User' },
+    { key: 'access', heading: 'Live import access', cell: (row) => row.role === 'admin' ? 'Implicit (admin)' : row.canImportFootball ? 'Granted' : 'Not granted' },
+    { key: 'action', heading: 'Action', cell: (row) => {
       const action = row.canImportFootball ? 'Revoke' : 'Grant'
       return row.role === 'admin' ? '—' : <Button
         aria-label={`${action} live import access ${row.canImportFootball ? 'for' : 'to'} ${row.name} (${row.email})`}
@@ -86,7 +88,7 @@ export default function AdminUsers() {
             loading={users.isPlaceholderData} disabled={access.isPending}
             onPageChange={(value) => { access.reset(); pagination.onPageChange(value) }}
             onSizeChange={(value) => { access.reset(); pagination.onSizeChange(value) }} />
-          {users.isPlaceholderData ? null : users.data.rows.length ? <Table columns={columns} dataSource={users.data.rows} rowKey="id" pagination={false} scroll={{ x: 680 }} />
+          {users.isPlaceholderData ? null : users.data.rows.length ? <DataTable columns={columns} rows={users.data.rows} rowKey={(row) => row.id} label="Accounts table" minWidth={680} />
             : <p role="status">No users on this page.</p>}
         </>}
     </section>

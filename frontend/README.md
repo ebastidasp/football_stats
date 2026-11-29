@@ -1,6 +1,6 @@
 # Football Stats
 
-Football Stats is a dashboard for exploring league statistics and exporting matches or teams from imported leagues as CSV. The app follows the provider, routing, API service, and mock API patterns of the [Vite React TS starter](https://github.com/maple24/vite-react-ts-starter), using React, TypeScript, Ant Design, React Router, TanStack Query, Zod, and MSW.
+Football Stats is a dashboard for exploring league statistics and exporting matches or teams from imported leagues as CSV. The app follows the provider, routing, API service, and mock API patterns of the [Vite React TS starter](https://github.com/maple24/vite-react-ts-starter), using React, TypeScript, Material UI (MUI) with Emotion, React Router, TanStack Query, Zod, and MSW.
 
 ## Run locally
 
@@ -25,7 +25,7 @@ Start the server using the [backend setup instructions](../backend/README.md), t
 | Signed in, live access to submit | `/dashboard/predictions` — choose two imported teams and look up their next scheduled fixture and any available provider estimates. |
 | Administrator | `/dashboard/admin/users` — list accounts and grant or revoke live import access for regular users |
 
-The guest and dashboard headers stay at the top while scrolling. At 992 px and wider, the dashboard sidebar starts open, stays below the header, and scrolls independently when needed. Below 992 px, the header’s menu button opens a drawer. System, light, and dark theme choices are available from both shells and persist in the browser.
+The guest and dashboard headers stay at the top while scrolling. At 992 px and wider, the dashboard sidebar starts open, stays below the header, and scrolls independently when needed. Below 992 px, the header’s menu button opens a drawer; Escape closes it and returns focus to the menu button. Both headers offer a light/dark toggle and a **Use system theme** button. Explicit choices persist in the browser; system mode tracks the device preference.
 
 Data tables and team history lists default to 25 rows per page, with 10, 25, 50, or 100 selectable. Team Profiles pages its overall, home, and away lists independently, without increasing the API's 50-game history cap.
 
@@ -98,8 +98,10 @@ Production authentication requires a backend that issues and verifies JWTs, stor
 ## Project layout and checks
 
 - `src/router` and `src/pages`: guest routes and protected dashboard.
-- `src/contexts` and `src/hooks`: auth session and theme providers, context definitions, and consumer hooks.
-- `src/config` and `src/services`: environment configuration and HTTP API calls.
+- `src/contexts` and `src/hooks`: auth session, theme, and outcome notification providers, context definitions, and consumer hooks.
+- `src/config`: environment configuration and the MUI palette, typography, shape, and breakpoints.
+- `src/components/common`: shared MUI tables, pagination, searchable dropdowns, and feedback.
+- `src/services`: HTTP API calls.
 - `src/schemas` and `src/mocks`: Zod contracts for auth and football, and local API fixtures.
 - `src/constants` and `src/utils`: shared league data, JWT expiry decoding, list pagination, and browser file saving.
 - `tests`: Playwright coverage for guest pages, auth, themes, sticky navigation, downloads, today’s fixtures, league results, match details, team profiles, and predictions.
@@ -114,3 +116,5 @@ npm run test:e2e
 ## OpenCode agents and skills
 
 Open `frontend/` as the OpenCode project and restart OpenCode after adding or changing these definitions. `.opencode/agents/` includes `@react-reviewer` for component reviews and `@frontend-qa` for browser checks. `.opencode/skills/` includes `react-best-practices`, `responsive-accessibility`, and `playwright-user-flows`. They adapt [Vercel’s React performance guidance](https://vercel.com/blog/introducing-react-best-practices), its [Web Design Guidelines](https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines), and [Playwright’s testing-agent workflows](https://playwright.dev/docs/test-agents) to Football Stats.
+
+For MUI changes, see `material-ui-styling` and `material-ui-theming` in [`.agents/skills/`](.agents/skills/).

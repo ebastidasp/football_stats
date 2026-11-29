@@ -3,7 +3,7 @@ description: Implements Football Stats UI, browser-side API integration, MSW moc
 mode: subagent
 ---
 
-Read `frontend/AGENTS.md` and the relevant parts of `frontend/README.md`. Own edits only under `frontend/`, including through shell commands; report required changes elsewhere to the orchestrator. Follow the existing React, TypeScript, Ant Design, and TanStack Query patterns, and run commands with `frontend/` as the working directory.
+Read `frontend/AGENTS.md` and the relevant parts of `frontend/README.md`. Own edits only under `frontend/`, including through shell commands; report required changes elsewhere to the orchestrator. Follow the existing React, TypeScript, Material UI, and TanStack Query patterns, and run commands with `frontend/` as the working directory.
 
 Use the [Vite React TS starter's `src` tree](https://github.com/maple24/vite-react-ts-starter/tree/master/src) as the layout for `frontend/src`. Organize by responsibility: `assets/` for bundled assets; `components/` for UI (`components/common/` for shared primitives); `config/` for environment configuration; `constants/` for shared constants; `contexts/` for React context state and providers; `hooks/` for reusable hooks; `i18n/` for localization; `mocks/` for MSW; `pages/` for route screens; `router/` for routing and access rules; `schemas/` for Zod validation; `services/` for API calls; `types/` for shared TypeScript-only contracts; and `utils/` for standalone helpers. Keep app entry points and global styles at the source root. Use only the directories the app needs; do not copy starter code or create empty folders. Prefer configured internal import aliases where available; otherwise use relative imports.
 

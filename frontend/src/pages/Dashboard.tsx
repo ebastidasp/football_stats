@@ -1,4 +1,5 @@
-import { Alert, Table, type TableColumnsType } from 'antd'
+import { Notice } from '../components/common/Notice'
+import { DataTable, type Column } from '../components/common/DataTable'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
@@ -10,11 +11,11 @@ import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
 import { api } from '../services/api'
 import type { OverviewRow } from '../schemas/football'
 
-const statsColumns: TableColumnsType<OverviewRow> = [
-  { title: 'Country', dataIndex: 'country', key: 'country' },
-  { title: 'Clubs', dataIndex: 'clubs', key: 'clubs', align: 'right' as const },
-  { title: 'Matches', dataIndex: 'matches', key: 'matches', align: 'right' as const },
-  { title: 'Goals', dataIndex: 'goals', key: 'goals', align: 'right' as const },
+const statsColumns: Column<OverviewRow>[] = [
+  { heading: 'Country', key: 'country', cell: (row) => row.country },
+  { heading: 'Clubs', key: 'clubs', align: 'right', cell: (row) => row.clubs },
+  { heading: 'Matches', key: 'matches', align: 'right', cell: (row) => row.matches },
+  { heading: 'Goals', key: 'goals', align: 'right', cell: (row) => row.goals },
 ]
 
 export default function Dashboard() {
@@ -49,8 +50,8 @@ export default function Dashboard() {
   const visibleRows = selectedLeague ? [selectedLeague] : rows
   const number = new Intl.NumberFormat()
   const isLoading = catalog.isPending || (season !== undefined && isPending)
-  const leagueColumns: TableColumnsType<OverviewRow> = [
-    { title: 'League', dataIndex: 'league', render: (_, row) => <Link className="league-link" to={`/dashboard/leagues/${row.leagueId}?season=${row.season}`} state={{ overview: { search, hash } }}>{row.league}</Link> },
+  const leagueColumns: Column<OverviewRow>[] = [
+    { key: 'league', heading: 'League', cell: (row) => <Link className="league-link" to={`/dashboard/leagues/${row.leagueId}?season=${row.season}`} state={{ overview: { search, hash } }}>{row.league}</Link> },
     ...statsColumns,
   ]
 
@@ -60,7 +61,7 @@ export default function Dashboard() {
         <span className="eyebrow">Overview</span>
         <h1 id="dashboard-heading">Football dashboard</h1>
         <p className="muted">Welcome, {user?.name}. Compare leagues by season and open a league to see its results.</p>
-        {data?.sample && <Alert type="info" title="Sample statistics" description="These figures are illustrative and do not reflect live results." />}
+        {data?.sample && <Notice severity="info" title="Sample statistics">These figures are illustrative and do not reflect live results.</Notice>}
         {data && <div className="summary-grid">
           <div><span>Leagues</span><strong>{number.format(rows.length)}</strong></div>
           <div><span>Matches tracked</span><strong>{number.format(rows.reduce((sum, row) => sum + row.matches, 0))}</strong></div>
@@ -87,7 +88,7 @@ export default function Dashboard() {
           {season === undefined ? 'No league data yet.' : 'No league statistics for this season.'} Go to <Link to="/dashboard/downloads">Downloads</Link> to choose a season and league to import.
         </p>}
         {!error && data && <ClientPagedRows label="League stats pages" rows={visibleRows} resetKey={`${season}-${selectedLeague?.leagueId}`}>
-          {(pageRows) => !!pageRows.length && <Table columns={leagueColumns} dataSource={pageRows} rowKey={(row) => `${row.leagueId}-${row.season}`} pagination={false} scroll={{ x: 540 }} />}
+          {(pageRows) => !!pageRows.length && <DataTable columns={leagueColumns} rows={pageRows} rowKey={(row) => `${row.leagueId}-${row.season}`} label="League statistics" minWidth={540} />}
         </ClientPagedRows>}
       </section>
     </>

@@ -1,7 +1,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Alert, App, Button, Select } from 'antd'
+import Button from '@mui/material/Button'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { RequestError } from '../components/common/RequestError'
+import { Notice } from '../components/common/Notice'
+import { SearchableSelect } from '../components/common/SearchableSelect'
+import { useToast } from '../hooks/useToast'
 import { TeamLogo } from '../components/TeamLogo'
 import { useAuth } from '../hooks/useAuth'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
@@ -12,7 +15,6 @@ import { localKickoff } from '../utils/matchPresentation'
 
 const grantRequired = 'Live football import access is required. Ask an administrator to grant your account access.'
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 15 })
-type TeamOption = { value: number; label: string; searchText: string; disabled: boolean }
 
 function PredictionResult({ data: { fixture, prediction } }: { data: PredictionResponse }) {
   if (!fixture) return <p>No upcoming fixture was found for these teams.</p>
@@ -25,7 +27,7 @@ function PredictionResult({ data: { fixture, prediction } }: { data: PredictionR
       <li className="team-label"><TeamLogo name={homeTeam.name} url={homeTeam.logoUrl} /> <strong>{homeTeam.name}</strong> (Home)</li>
       <li className="team-label"><TeamLogo name={awayTeam.name} url={awayTeam.logoUrl} /> <strong>{awayTeam.name}</strong> (Away)</li>
     </ul>
-    {!prediction ? <Alert type="info" title="No provider prediction is available for this fixture." /> : <>
+    {!prediction ? <Notice severity="info" title="No provider prediction is available for this fixture." /> : <>
       <h3>Provider estimates</h3>
       <p className="muted">API-Football estimates and advice are not guarantees.</p>
       <div className="summary-grid">
@@ -49,45 +51,13 @@ function PredictionError({ error }: { error: Error }) {
     : status === 502 ? 'The football data provider could not return a usable response.'
     : status === 503 ? 'The prediction service is disabled or busy. Check with an administrator or try again later.'
     : null
-  return description ? <Alert type="error" title="Could not get a prediction" description={description} />
+  return description ? <Notice severity="error" title="Could not get a prediction">{description}</Notice>
     : <RequestError title="Could not get a prediction" error={error} />
-}
-
-function PredictionTeamSelect({ id, label, value, options, onChange }: {
-  id: string
-  label: string
-  value: number | undefined
-  options: TeamOption[]
-  onChange: (value: number | undefined) => void
-}) {
-  const [open, setOpen] = useState(false)
-
-  return <div className="prediction-field" onKeyDownCapture={(event) => {
-    if (event.key === 'Tab' && open) {
-      // Leave focus navigation to the browser without committing the highlighted option.
-      event.stopPropagation()
-      setOpen(false)
-    }
-  }}>
-    <label htmlFor={id}>{label}</label>
-    <Select<number | undefined, TeamOption>
-      id={id}
-      value={value ?? null}
-      open={open}
-      onOpenChange={setOpen}
-      placeholder="Search by name or country"
-      allowClear={value !== undefined && { label: `Clear ${label.toLowerCase()}` }}
-      showSearch={{ filterOption: (input, option) => option?.searchText.includes(input.trim().toLocaleLowerCase()) ?? false }}
-      notFoundContent={<span role="status">No matching teams</span>}
-      options={options}
-      onChange={onChange}
-    />
-  </div>
 }
 
 function PredictionForm() {
   const { token, sessionId, signOut } = useAuth()
-  const { message } = App.useApp()
+  const message = useToast()
   const [teamA, setTeamA] = useState<number>()
   const [teamB, setTeamB] = useState<number>()
   const active = useRef<AbortController | null>(null)
@@ -148,27 +118,32 @@ function PredictionForm() {
         {([
           ['prediction-team-a', 'First team', teamA, teamB, setTeamA],
           ['prediction-team-b', 'Second team', teamB, teamA, setTeamB],
-        ] as const).map(([id, label, selected, other, setTeam]) => <PredictionTeamSelect
+        ] as const).map(([id, label, selected, other, setTeam]) => {
+          const select = (value: number | undefined) => {
+            if (value === selected) return
+            active.current?.abort()
+            active.current = null
+            result.reset()
+            setTeam(value)
+          }
+          return <SearchableSelect<number>
           key={id}
           id={id}
           label={label}
-          value={selected}
+          value={selected ?? null}
+          placeholder="Search by name or country"
+          noOptionsText="No matching teams"
           options={choices.map(({ id: value, name, country }) => ({
             value,
             label: country ? `${name} — ${country}` : name,
             searchText: `${name} ${country ?? ''}`.toLocaleLowerCase(),
             disabled: value === other,
           }))}
-          onChange={(value) => {
-            if (value === selected) return
-            active.current?.abort()
-            active.current = null
-            result.reset()
-            setTeam(value)
-          }}
-        />)}
+          onChange={select}
+          onClear={() => select(undefined)}
+        />})}
       </div>
-      <Button type="primary" htmlType="submit" disabled={!canSubmit}>Get prediction</Button>
+      <Button variant="contained" type="submit" disabled={!canSubmit}>Get prediction</Button>
     </form>}
     <div className="prediction-feedback" aria-live="polite">
       {loading && <p>Looking up the next scheduled fixture and its prediction…</p>}
@@ -185,6 +160,6 @@ export default function Predictions() {
     <h1>Predictions</h1>
     <p className="muted">Select two imported teams to look up their next scheduled match against each other. Predictions are not available for hypothetical matches.</p>
     {user?.canImportFootball || user?.role === 'admin' ? <PredictionForm key={sessionId} />
-      : <Alert type="info" title="Predictions need live access" description={grantRequired} />}
+      : <Notice severity="info" title="Predictions need live access">{grantRequired}</Notice>}
   </>
 }

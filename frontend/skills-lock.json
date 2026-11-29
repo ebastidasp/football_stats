@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "skills": {
+    "material-ui-nextjs": {
+      "source": "mui/material-ui",
+      "ref": "master",
+      "sourceType": "github",
+      "skillPath": "skills/material-ui-nextjs/SKILL.md",
+      "computedHash": "c304c084df2b50efd47e2557209f87f2da6ffe4ec0c43fecf0b9096fe77ed7a0"
+    },
+    "material-ui-styling": {
+      "source": "mui/material-ui",
+      "ref": "master",
+      "sourceType": "github",
+      "skillPath": "skills/material-ui-styling/SKILL.md",
+      "computedHash": "3aee2bcb4c2ea1fcba3d97f7e43a3208bfc0d477f494d06dad22c1ec25c33ac3"
+    },
+    "material-ui-tailwind": {
+      "source": "mui/material-ui",
+      "ref": "master",
+      "sourceType": "github",
+      "skillPath": "skills/material-ui-tailwind/SKILL.md",
+      "computedHash": "a50bed34976f7793b69c2f7a95942060f417b38af5ccf8d626d811dc1ad8b6fe"
+    },
+    "material-ui-theming": {
+      "source": "mui/material-ui",
+      "ref": "master",
+      "sourceType": "github",
+      "skillPath": "skills/material-ui-theming/SKILL.md",
+      "computedHash": "00fa674d0c471172e44560f239f482c94bb87e7a1d02d5547b73e435d651c4e6"
+    }
+  }
+}

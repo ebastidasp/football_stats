@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Button } from 'antd'
+import Button from '@mui/material/Button'
+import { Notice } from '../components/common/Notice'
 import { useEffect } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { MatchTable } from '../components/MatchTable'
@@ -124,7 +125,7 @@ export default function LeagueMatchups() {
   return <>
     <Link to={{ pathname: '/dashboard', search: state?.overview?.search, hash: state?.overview?.hash }}>Back to Overview</Link>
     <h1>{imported[0] ? `${imported[0].name} matchups` : 'League matchups'}</h1>
-    {!leagueId ? <Alert type="error" title="Invalid league ID." /> : catalog.isPending
+    {!leagueId ? <Notice severity="error" title="Invalid league ID." /> : catalog.isPending
       ? <p role="status">Loading league seasons…</p> : catalog.isError
         ? <RequestError title="Could not load league seasons" error={catalog.error} retry={() => void catalog.refetch()} />
         : !years.length ? <p role="status">No imported seasons for this league. Check <Link to="/dashboard/downloads">Downloads</Link> for available data.</p>
@@ -138,7 +139,7 @@ export default function LeagueMatchups() {
                 ...years.map((year) => ({ value: year, label: String(year) })),
               ]} />
           </div>
-          {!hasSeason ? <Alert type="warning" title={invalidYear ? 'Invalid season.' : 'This season has not been imported.'} description="Choose an imported season above." />
+          {!hasSeason ? <Notice severity="warning" title={invalidYear ? 'Invalid season.' : 'This season has not been imported.'}>Choose an imported season above.</Notice>
             : <SeasonMatches key={`${leagueId}-${season}`} leagueId={leagueId} season={season} />}
         </section>}
   </>

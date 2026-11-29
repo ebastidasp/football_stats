@@ -1,6 +1,6 @@
 ---
 name: responsive-accessibility
-description: Use when changing Ant Design components, theme, forms, keyboard behavior, or the Football Stats responsive sidebar.
+description: Use when changing Material UI components, theme, forms, keyboard behavior, or the Football Stats responsive sidebar.
 ---
 
 # Responsive and accessible UI

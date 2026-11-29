@@ -4,7 +4,7 @@ Football Stats is a web app for exploring imported football data. Sign in to see
 
 | Part | What it does |
 | --- | --- |
-| [`frontend/`](frontend/README.md) | React, TypeScript, Ant Design, and Vite dashboard. It calls the API and offers an MSW demo mode with sample data. |
+| [`frontend/`](frontend/README.md) | React, TypeScript, Material UI, and Vite dashboard. It calls the API and offers an MSW demo mode with sample data. |
 | [`backend/`](backend/README.md) | Express and TypeScript API backed by Sequelize and PostgreSQL. It handles accounts and imports leagues, teams, and fixtures from API-Football v3 through Downloads or the CLI. Imports recalculate Elo ratings. |
 
 ## Run locally

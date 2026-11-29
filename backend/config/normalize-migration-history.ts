@@ -14,6 +14,8 @@ const requiredOrder = [
   ...renamedMigrations.map(({ oldName, newName }) => [newName, oldName]),
   ['20261129011110-match-shot-and-corner-counts.ts'],
   ['20261129014627-add-match-elo-snapshots.ts'],
+  ['20261129134539-add-league-tiers.ts'],
+  ['20261129135919-backfill-league-tiers.ts'],
 ]
 
 export async function normalizeMigrationHistory(sequelize: Sequelize): Promise<void> {

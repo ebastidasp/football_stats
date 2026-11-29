@@ -1,6 +1,5 @@
 import { Op, type CreationAttributes, type Transaction } from 'sequelize'
 import type { Database } from '../database.js'
-import { tierByLeagueId } from './elo-tiers.js'
 
 const topDivisionStartingElo = 1500
 const tierStep = 150
@@ -8,7 +7,9 @@ const kFactor = 32
 const snapshotBatchSize = 500
 export const finishedMatchStatuses = ['FT', 'AET', 'PEN']
 
-async function tierSeeds({ Membership }: Database['models'], transaction: Transaction) {
+async function tierSeeds({ LeagueTier, Membership }: Database['models'], transaction: Transaction) {
+  const tiers = await LeagueTier.findAll({ where: { tier: { [Op.ne]: null } }, transaction })
+  const tierByLeagueId = new Map(tiers.map((row) => [row.get().league_id, row.get().tier]))
   const memberships = await Membership.findAll({
     where: { league_id: [...tierByLeagueId.keys()] }, transaction,
   })
@@ -16,7 +17,7 @@ async function tierSeeds({ Membership }: Database['models'], transaction: Transa
   for (const row of memberships) {
     const { team_id, season, league_id } = row.get()
     const tier = tierByLeagueId.get(league_id)
-    if (tier === undefined) continue
+    if (tier == null) continue
     const current = earliest.get(team_id)
     if (!current || season < current.season || (season === current.season && tier < current.tier)) {
       earliest.set(team_id, { season, tier })
@@ -27,9 +28,9 @@ async function tierSeeds({ Membership }: Database['models'], transaction: Transa
 
 export async function rebuildTeamElo({ models }: Pick<Database, 'models'>, transaction: Transaction,
   seedMode: 'tiered' | 'uniform' = 'tiered') {
-  // The historical uniform backfill runs before the snapshot columns exist.
+  // The historical uniform backfill runs before the league tiers and match snapshots exist.
   const saveSnapshots = seedMode === 'tiered'
-  const ratings = saveSnapshots ? await tierSeeds(models, transaction) : new Map<number, number>()
+  const ratings = seedMode === 'tiered' ? await tierSeeds(models, transaction) : new Map<number, number>()
   // Use the replayed rating or its tier seed. With neither (including uniform mode before a team's first result), start at 1500.
   const ratingForTeam = (teamId: number) => ratings.get(teamId) ?? topDivisionStartingElo
   const { Match, Team } = models

@@ -2,6 +2,7 @@ import { DataTypes as T } from 'sequelize'
 import { id, integer, text, type DefineModel } from './define.js'
 
 type League = { id: number; name: string; country: string; logo_url?: string | null }
+type LeagueTier = { league_id: number; tier: number | null }
 type LeagueSeason = { league_id: number; season: number; synced_at?: Date }
 type Venue = { id: number; name?: string | null; city?: string | null }
 type Team = { id: number; name: string; country?: string | null; logo_url?: string | null; venue_id?: number | null; elo?: number }
@@ -15,6 +16,9 @@ const nullableCount = () => ({ type: T.INTEGER, allowNull: true, validate: { isI
 
 export function defineFootballModels(define: DefineModel) {
   const League = define<League>('League', 'leagues', { id: id(), name: text(), country: text(), logo_url: T.TEXT })
+  const LeagueTier = define<LeagueTier>('LeagueTier', 'league_tiers', {
+    league_id: id(), tier: { type: T.INTEGER, allowNull: true, validate: { isInt: true, min: 1 } },
+  })
   const LeagueSeason = define<LeagueSeason>('LeagueSeason', 'league_seasons', {
     league_id: id(), season: id(), synced_at: { type: T.DATE, allowNull: false, defaultValue: T.NOW },
   })
@@ -36,5 +40,5 @@ export function defineFootballModels(define: DefineModel) {
   Match.belongsTo(Team, { as: 'home', foreignKey: 'home_team_id', constraints: false })
   Match.belongsTo(Team, { as: 'away', foreignKey: 'away_team_id', constraints: false })
   Match.belongsTo(Venue, { as: 'venue', foreignKey: 'venue_id', constraints: false })
-  return { League, LeagueSeason, Venue, Team, Membership, Match }
+  return { League, LeagueTier, LeagueSeason, Venue, Team, Membership, Match }
 }

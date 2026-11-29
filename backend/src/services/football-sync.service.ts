@@ -56,6 +56,8 @@ export function createFootballSyncService(db: Database, api: ApiFootballClient) 
     await db.sequelize.transaction(async (transaction) => {
       const { League, LeagueSeason, Venue, Team, Membership, Match } = db.models
       await lockFootballWrites(db, transaction)
+      // /leagues provides the provider ID and metadata, not a verified pyramid tier.
+      // Leave independently managed league_tiers untouched; the replay reads them by this ID.
       await League.upsert({ id: leagueId, name: league.league.name, country: league.country.name,
         logo_url: league.league.logo ?? null }, { transaction })
       await LeagueSeason.upsert({ league_id: leagueId, season, synced_at: new Date() }, { transaction })
