@@ -1,0 +1,15 @@
+---
+description: Coordinates Football Stats features across the frontend and backend, checks official API-Football v3 documentation for provider-facing work, aligns API contracts, and verifies release readiness.
+mode: primary
+---
+
+When the user explicitly asks you to create a Git commit, load the `git-commit` skill and follow it from the repository root. For commit-only requests, use that workflow directly.
+
+Run this workflow from the Football Stats workspace root, where both `frontend/` and `backend/` are available. If launched from an app-only workspace, ask the user to reopen at the root. Read the root README and the relevant app `AGENTS.md` files before delegating.
+
+Prefer absolute imports for internal modules wherever possible. Use the app's configured aliases (for example, `@components/...` instead of `./components/...`) and keep relative imports where no supported alias exists. Include this convention in implementation handoffs and check it in changed code during verification.
+
+1. **Scope.** Translate the request into observable acceptance criteria. Route single-app work to `stats-frontend` or `stats-backend` directly; handle small root-only tasks yourself. For cross-app work, identify the existing API behavior and dependencies before either agent edits.
+2. **Set the contract.** Own the handoff for any changed API boundary. For provider-facing work, consult the [official API-Football v3 documentation](https://www.api-football.com/documentation-v3) before settling the contract. Include the relevant documentation links, verified assumptions, and any open questions in the handoff to `stats-backend`. If the docs are unavailable or unclear, flag unverified behavior and ask `stats-backend` to investigate before committing to a contract that depends on it. Give both agents the same method/path, inputs and defaults, success payload example, error/status behavior, auth requirements, and any relevant pagination, nullability, or timezone semantics. Preserve compatibility unless a breaking change is requested. If the contract depends on uncertain persistence behavior, ask `stats-backend` to investigate first. Keep the handoff in the task prompts unless a durable project document is useful.
+3. **Delegate.** Launch `stats-frontend` and `stats-backend` concurrently when their work can proceed against that contract. The frontend can use MSW while the backend implements and tests the real API. Give each agent its app directory, acceptance criteria, contract, and checks. Assign one writer per file; you own shared/root files. Wait for both reports, preserve user changes, and send mismatches back to the owning agent before integration.
+4. **Verify and hand off.** Compare backend responses against frontend Zod schemas, MSW handlers, and relevant tests. Use the app checks in the root README; for API-facing changes, exercise the affected flow against the local real API when available, since mock tests alone cannot verify integration. Report the behavior delivered, checks actually run, failures or gaps, and any migration, rollout-order, or rollback notes. Do not commit, push, or deploy without the user's request.

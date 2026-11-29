@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/football-stats.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f6f8f4" />
+    <style>
+      html { color-scheme: light; background-color: var(--bg, #f6f8f4); }
+      html.dark { color-scheme: dark; background-color: var(--bg, #101a15); }
+    </style>
+    <script>
+      // Apply the saved theme before CSS and React load.
+      (() => {
+        let savedTheme
+        try {
+          savedTheme = localStorage.getItem('football-stats.theme')
+        } catch {
+          // Storage may be disabled; use the system preference instead.
+        }
+        const dark = savedTheme === 'dark' ||
+          (savedTheme !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.add(dark ? 'dark' : 'light')
+        document.querySelector('meta[name="theme-color"]').content = dark ? '#101a15' : '#f6f8f4'
+      })()
+    </script>
+    <meta name="description" content="Explore football league statistics and download match or team data for imported leagues worldwide." />
+    <title>Football Stats</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
