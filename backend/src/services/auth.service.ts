@@ -83,7 +83,7 @@ export function createAuthService({ models: { User: Users } }: Database, secret:
   const hash = passwordHasher()
 
   function issue(id: string) {
-    return { token: jwt.sign({}, secret, { algorithm: 'HS256', subject: id, issuer, audience, expiresIn: '30m' }) }
+    return { token: jwt.sign({}, secret, { algorithm: 'HS256', subject: id, issuer, audience, expiresIn: '60m' }) }
   }
 
   return {

@@ -181,7 +181,7 @@ test('requires a live grant in both the page and mock API', async ({ page }) => 
   await expect(page.getByText('Live football import access is required.', { exact: false })).toBeVisible()
   await expect(submit(page)).toHaveCount(0)
   const statuses = await page.evaluate(async (path) => {
-    const token = sessionStorage.getItem('football-stats.access-token')
+    const token = localStorage.getItem('football-stats.access-token')
     const url = `${path}?teamA=390&teamB=391`
     const denied = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
     const unauthenticated = await fetch(url)
@@ -216,7 +216,7 @@ test('does not retry provider errors, preserves zero and null chances, and signs
   await submit(page).click()
   await expect(page).toHaveURL(/\/login$/)
   await expect(page.locator('.ant-message-error').getByText('Expired', { exact: true })).toHaveCount(1)
-  expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
 })
 
 test('explains an empty imported team catalog', async ({ page }) => {

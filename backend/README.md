@@ -17,7 +17,7 @@ From `backend/`, with Node.js 22+ and either Docker Compose or an existing Postg
    VITE_API_BASE_URL=http://localhost:3000/api
    ```
 
-Create a real account through the signup page. Passwords are stored as salted scrypt hashes, and signup/login return a signed JWT that expires after 30 minutes. Protected routes accept `Authorization: Bearer <token>`. Use HTTPS for deployed clients.
+Create a real account through the signup page. Passwords are stored as salted scrypt hashes. Signup and login issue signed JWTs that expire 60 minutes (3,600 seconds) after issuance (`exp = iat + 3600`). Already-issued tokens keep their original expiration. The API returns the token in JSON; browser storage is handled separately by the frontend. Protected routes accept `Authorization: Bearer <token>`. Use HTTPS for deployed clients.
 
 ### PostgreSQL connection settings
 
@@ -123,9 +123,9 @@ Under `/api`, CORS `OPTIONS` still returns an empty `204` before routing or auth
 
 | Method | Path | Details |
 | --- | --- | --- |
-| POST | `/api/auth/signup` | Public. `{ name, email, password, confirmPassword }` → `201 { "token": "<JWT>" }` |
-| POST | `/api/auth/login` | Public. `{ email, password }` → `{ token }` |
-| GET | `/api/auth/me` | `{ id, name, email, role, canImportFootball }`. `role` is `admin` or `user`; `canImportFootball` is the effective account grant, always `true` for admins even if the provider key is absent. |
+| POST | `/api/auth/signup` | No bearer token required. `{ name, email, password, confirmPassword }` → `201 { token, message }` |
+| POST | `/api/auth/login` | No bearer token required. `{ email, password }` → `200 { token, message }` |
+| GET | `/api/auth/me` | Bearer token required. `200 { id, name, email, role, canImportFootball, message }`. `role` is `admin` or `user`; `canImportFootball` is the effective account grant, always `true` for admins even if the provider key is absent. Invalid or expired tokens return `401 { "message": "Your session is no longer valid." }`. |
 | GET | `/api/admin/users` | Admin only. Returns `{ rows, limit, offset, total }` using the same profile shape as `/auth/me`, sorted by email then ID. |
 | POST | `/api/admin/users/:id/import-access` | Admin only. Accepts exactly `{ "enabled": true }` or `{ "enabled": false }` and returns the updated regular user's profile. |
 | GET | `/api/football/overview` | Dashboard totals for the latest imported season, or `?season=2023`. Rows include the existing slug `id` plus numeric `leagueId` and `season`. Only finished fixtures (`FT`, `AET`, `PEN`) count toward match and goal totals. No import yields an empty overview. |

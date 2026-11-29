@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Response } from '@playwright/test'
 import { unzipSync } from 'fflate'
+import { decodeJwt } from 'jose'
 import { readFile } from 'node:fs/promises'
 import type { MatchRow } from '../src/schemas/football'
 import { chooseOption, expectDisabledOption, expectOptions, openOptions, selectedLabel } from './searchable-select'
@@ -328,7 +329,7 @@ test('batch session expiry reports only the 401 and stops before requesting the 
   await expect(page).toHaveURL(/\/login$/)
   await expect(page.locator('.ant-message-error')).toHaveText(['Your export session has expired.'])
   await expect(page.locator('html')).toHaveAttribute('data-batch-started', '2')
-  expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
 })
 
 test('cancelling a live batch aborts the current request and keeps completed CSVs', async ({ page }) => {
@@ -406,7 +407,67 @@ test('protected dashboard requires login, restores the session, and clears it on
   await expect(page.locator('.ant-message-notice')).toHaveCount(0)
   await page.getByRole('button', { name: 'Log out' }).click()
   await expect(page).toHaveURL(/\/login$/)
-  expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
+})
+
+test('restores the profile in a fresh tab and syncs logout across tabs', async ({ page, context }) => {
+  await page.goto('/login')
+  await fillLogin(page)
+  await expect(page.getByText(/Welcome, Demo Fan/)).toBeVisible()
+  const token = await page.evaluate(() => localStorage.getItem('football-stats.access-token'))
+  expect(token).toBeTruthy()
+
+  const freshTab = await context.newPage()
+  const profile = freshTab.waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/me')
+  await freshTab.goto('/dashboard')
+  const response = await profile
+  expect(response.status()).toBe(200)
+  expect(response.request().headers().authorization).toBe(`Bearer ${token}`)
+  await expect(freshTab.getByText(/Welcome, Demo Fan/)).toBeVisible()
+
+  await freshTab.getByRole('button', { name: 'Log out' }).click()
+  await expect(freshTab).toHaveURL(/\/login$/)
+  await expect(page).toHaveURL(/\/login$/)
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
+})
+
+test('a stale profile 401 does not clear a newer stored session', async ({ page }) => {
+  await page.goto('/login')
+  await fillLogin(page)
+  await expect(page.getByText(/Welcome, Demo Fan/)).toBeVisible()
+  await page.addInitScript(() => {
+    const oldToken = localStorage.getItem('football-stats.access-token')
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      if (new URL(String(input), location.href).pathname === '/api/auth/me'
+        && new Headers(init?.headers).get('Authorization') === `Bearer ${oldToken}`) {
+        await new Promise<void>((resolve) => {
+          window.addEventListener('reject-old-profile', () => resolve(), { once: true })
+          document.documentElement.dataset.oldProfilePending = 'true'
+        })
+        return Response.json({ message: 'Session expired.' }, { status: 401 })
+      }
+      return originalFetch(input, init)
+    }
+  })
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-old-profile-pending', 'true')
+
+  const replacement = await page.evaluate(async () => {
+    const response = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'demo-admin@football-stats.test', password: 'football-stats-demo' }),
+    })
+    if (!response.ok) throw new Error(`Replacement login failed: ${response.status}`)
+    const { token } = await response.json()
+    // A same-tab write leaves the old state in place, as if a storage event has not arrived yet.
+    localStorage.setItem('football-stats.access-token', token)
+    window.dispatchEvent(new Event('reject-old-profile'))
+    return token
+  })
+  await expect(page.getByText(/Welcome, Demo Admin/)).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBe(replacement)
 })
 
 test('the retired data URL follows the fallback and the guest header sticks when wrapped', async ({ page }) => {
@@ -565,9 +626,12 @@ test('mock signup API rejects invalid confirmation and preserves the response co
     })
   }
   const corrected = { ...account, confirmPassword: account.password }
-  expect(await signup(corrected)).toEqual({
+  const created = await signup(corrected)
+  expect(created).toEqual({
     status: 201, body: { token: expect.stringMatching(/^[\w-]+\.[\w-]+\.[\w-]+$/), message: 'Account created successfully.' },
   })
+  const { iat, exp } = decodeJwt(created.body.token)
+  expect(exp).toBe(iat! + 3600)
   expect(await signup(corrected)).toEqual({
     status: 409, body: { message: 'An account with that email already exists.' },
   })
@@ -578,9 +642,15 @@ test('an open dashboard returns to login when its JWT expires', async ({ page })
   await page.goto('/login')
   await fillLogin(page)
   await expect(page.getByRole('cell', { name: 'Premier League' })).toBeVisible()
+  const token = await page.evaluate(() => localStorage.getItem('football-stats.access-token'))
+  const { iat, exp } = decodeJwt(token!)
+  expect(exp).toBe(iat! + 3600)
   await page.clock.fastForward('31:00')
+  await expect(page.getByRole('cell', { name: 'Premier League' })).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBe(token)
+  await page.clock.fastForward('30:00')
   await expect(page).toHaveURL(/\/login$/)
-  expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
 })
 
 test('downloads filtered match and team CSVs from the dashboard menu', async ({ page }) => {
@@ -816,7 +886,7 @@ for (const optionsStatus of [200, 503, 401]) {
     if (optionsStatus === 401) {
       await expect(page.locator('html')).toHaveAttribute('data-import-options-status', '401')
       await expect(page).toHaveURL(/\/login$/)
-      expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+      expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
       return
     }
     const league = page.getByRole('combobox', { name: 'League' })
@@ -971,7 +1041,7 @@ test('rejects invalid attachments, saves the server filename and bytes, and sign
   }
   await download.click()
   await expect(page).toHaveURL(/\/login$/)
-  expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
   expect(files).toEqual(['Server Export.csv'])
 })
 
@@ -1024,7 +1094,7 @@ test.describe('stored football data', () => {
     expect(todayRequests).toEqual([])
 
     const pastEnd = await page.evaluate(async () => {
-      const headers = { Authorization: `Bearer ${sessionStorage.getItem('football-stats.access-token')}` }
+      const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}` }
       const get = (search: string) => fetch(`/api/football/matches?${search}`, { headers })
       return [await (await get('leagueId=140&offset=100000')).json(), await (await get('leagueId=140&season=1900')).json(), (await get('offset=100001')).status]
     })
@@ -1044,7 +1114,7 @@ test('only admins see user management; direct access and the API deny regular us
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Manage Users' })).toHaveCount(0)
   const statuses = await page.evaluate(async (path) => {
-    const headers = { Authorization: `Bearer ${sessionStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }
+    const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }
     return [
       (await fetch('/api/admin/users')).status,
       (await fetch('/api/admin/users', { headers })).status,
@@ -1078,7 +1148,7 @@ test('admin pages users and can grant and revoke live access without changing sa
   await expect(page.getByRole('cell', { name: 'Implicit (admin)' })).toBeVisible()
   const statuses = await page.evaluate(async () => {
     const postAccess = async (id: string, body: string) => (await fetch(`/api/admin/users/${id}/import-access`, {
-      method: 'POST', headers: { Authorization: `Bearer ${sessionStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }, body,
+      method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }, body,
     })).status
     const adminId = '6d4ab441-3b7c-4a9a-8e14-000000000001'
     return [await postAccess(adminId, '{"enabled":true,"extra":true}'), await postAccess(adminId, '{"enabled":false}'),
@@ -1348,7 +1418,7 @@ test.describe('dashboard league results', () => {
     await expect(page).toHaveURL(/\?season=2024&order=asc$/)
     await expect(results.locator('[aria-sort="ascending"]')).toHaveText('Date (local)')
     const contract = await page.evaluate(async () => {
-      const headers = { Authorization: `Bearer ${sessionStorage.getItem('football-stats.access-token')}` }
+      const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}` }
       const get = (query: string) => fetch(`/api/football/matches?leagueId=39&season=2024&playedOnly=true&${query}`, { headers })
       const invalid = await Promise.all(['sort=score', 'sort=', 'sort=homeElo&sort=homeElo', 'order=ASC', 'order=desc&order=asc'].map(async (query) => (await get(query)).status))
       const unauthorized = (await fetch('/api/football/matches?sort=score')).status
@@ -1584,7 +1654,7 @@ test.describe('match details', () => {
     expectSavedReadBeforePost(requests)
     await expect(page).toHaveURL(/\/login$/)
     await expect(page.locator('.ant-message-error').getByText('Unauthorized', { exact: true })).toHaveCount(1)
-    expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+    expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
   })
 
   test('opens from the row or its keyboard link and returns to the filtered, sorted page', async ({ page }) => {
@@ -1922,7 +1992,7 @@ test.describe('team profiles', () => {
         await expect(team).toBeDisabled()
       } else {
         await expect(page).toHaveURL(/\/login$/)
-        expect(await page.evaluate(() => sessionStorage.getItem('football-stats.access-token'))).toBeNull()
+        expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
       }
     })
   }

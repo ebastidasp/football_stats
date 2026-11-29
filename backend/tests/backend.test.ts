@@ -518,17 +518,34 @@ test('migration, JWT-protected HTTP routes, import updates and SQL rollback', as
     assert.deepEqual(await request('/auth/signup', { ...validSignup, name: 'Duplicate' }), {
       status: 409, data: { message: 'An account with that email already exists.' },
     })
-    assert.equal((await request('/auth/login', { ...credentials, password: randomUUID() })).status, 401)
+    assert.deepEqual(await request('/auth/login', { ...credentials, password: randomUUID() }), {
+      status: 401, data: { message: 'Incorrect email or password.' },
+    })
     const signedIn = await request('/auth/login', credentials)
     assert.equal(signedIn.status, 200)
     assert.deepEqual(Object.keys(signedIn.data).sort(), ['message', 'token'])
     assert.equal(signedIn.data.message, 'Signed in successfully.')
-    assert.deepEqual((await request('/auth/me', undefined, token)).data, {
-      id: stored.id, name: 'Fan', email: 'fan@example.com', role: 'user', canImportFootball: false,
-      message: 'Account details loaded.',
-    })
-    const expired = jwt.sign({}, secret, { expiresIn: -1, issuer: 'football-stats-api', audience: 'football-stats-web', subject: stored.id })
-    assert.equal((await request('/auth/me', undefined, expired)).status, 401)
+    const claims = { issuer: 'football-stats-api', audience: 'football-stats-web', subject: stored.id }
+    for (const issuedToken of [token, signedIn.data.token]) {
+      assert.equal(typeof issuedToken, 'string')
+      const payload = jwt.verify(issuedToken, secret, { ...claims, algorithms: ['HS256'] })
+      assert.ok(typeof payload !== 'string' && typeof payload.iat === 'number' && typeof payload.exp === 'number')
+      assert.equal(payload.exp - payload.iat, 3600)
+      assert.deepEqual(await request('/auth/me', undefined, issuedToken), {
+        status: 200,
+        data: {
+          id: stored.id, name: 'Fan', email: 'fan@example.com', role: 'user', canImportFootball: false,
+          message: 'Account details loaded.',
+        },
+      })
+    }
+    // A previously issued 30-minute token is expired at 45 minutes, even under the new issuance policy.
+    const expired = jwt.sign({ iat: Math.floor(Date.now() / 1000) - 45 * 60 }, secret, { ...claims, expiresIn: '30m' })
+    for (const rejectedToken of [expired, 'invalid-token']) {
+      assert.deepEqual(await request('/auth/me', undefined, rejectedToken), {
+        status: 401, data: { message: 'Your session is no longer valid.' },
+      })
+    }
     assert.deepEqual(await request('/unknown'), { status: 404, data: { message: 'Endpoint not found.' } })
     assert.deepEqual((await request('/football/overview', undefined, token)).data, { sample: false, rows: [], message: 'Football overview loaded.' })
     for (const [list, message] of [['leagues', 'Leagues loaded.'], ['teams', 'Teams loaded.'], ['matches', 'Matches loaded.']]) {

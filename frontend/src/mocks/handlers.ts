@@ -35,9 +35,11 @@ function failure(message: string, status: number) {
 }
 
 async function issueToken(user: User, status = 200) {
+  const issuedAt = Math.floor(Date.now() / 1000)
   const token = await new SignJWT({ name: user.name, email: user.email })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
-    .setSubject(user.id).setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime('30m')
+    .setSubject(user.id).setIssuer(issuer).setAudience(audience).setJti(crypto.randomUUID())
+    .setIssuedAt(issuedAt).setExpirationTime(issuedAt + 3600)
     .sign(demoKey)
   return HttpResponse.json({ token, message: status === 201 ? 'Account created successfully.' : 'Signed in successfully.' }, { status })
 }

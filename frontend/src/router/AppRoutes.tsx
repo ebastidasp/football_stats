@@ -21,7 +21,7 @@ const Predictions = lazy(() => import('../pages/Predictions'))
 const dashboardPaths = new Set(['/dashboard', '/dashboard/downloads', '/dashboard/today', '/dashboard/teams', '/dashboard/predictions', '/dashboard/admin/users'])
 
 function SessionGate({ guest = false }: { guest?: boolean }) {
-  const { user, checking, sessionError, retrySession, signOut } = useAuth()
+  const { user, checking, sessionError, retrySession, signOut, sessionId } = useAuth()
   const location = useLocation()
   if (checking) return <div className="status" role="status"><Spin /> Checking your session…</div>
   if (sessionError) return (
@@ -39,7 +39,7 @@ function SessionGate({ guest = false }: { guest?: boolean }) {
     return <Navigate to={next} replace />
   }
   if (!guest && !user) return <Navigate to="/login" replace state={{ from: location }} />
-  return <Outlet />
+  return <Outlet key={guest ? undefined : sessionId} />
 }
 
 function AdminGate() {

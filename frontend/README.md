@@ -39,8 +39,8 @@ Vite development defaults to `http://localhost:3000/api`. To use another server,
 
 | Endpoint (relative to API base) | Request | Successful response |
 | --- | --- | --- |
-| `POST /auth/login` | `{ email, password }` | `{ token }` |
-| `POST /auth/signup` | `{ name, email, password, confirmPassword }` (all required strings; confirmation must match exactly) | `201 { token }` |
+| `POST /auth/login` | `{ email, password }`; no bearer token | `200 { token }` |
+| `POST /auth/signup` | `{ name, email, password, confirmPassword }` (all required strings; confirmation must match exactly); no bearer token | `201 { token }` |
 | `GET /auth/me` | `Authorization: Bearer <JWT>` | `{ id, name, email, role: "admin" \| "user", canImportFootball }` |
 | `GET /admin/users` | Admin bearer token; pagination | `{ rows, limit, offset, total }`; rows use the `/auth/me` shape |
 | `POST /admin/users/:id/import-access` | Admin bearer token; strict JSON `{ enabled: boolean }` | Updated profile; `409` for an admin target |
@@ -91,7 +91,9 @@ Sign-in and sign-up, access changes, prediction lookups, statistics imports, and
 - **Start live imports** is offered only when the authenticated import options return `canImport: true`. It shows the total count of eligible pairs and processes at most 10 league-season pairs, one at a time, before pausing for an explicit **Continue live imports** if any pairs remain. Already saved pairs are refreshed too. Provider coverage varies, and a refresh can consume several provider calls per pair. No requests are retried automatically. The batch stops on access denial, rate limiting, busy/unavailable service, or live network/upstream errors (a `502` does not distinguish coverage from quota). A `401` signs out immediately and clears in-page results.
 - **Cancel batch** stops further requests and aborts the active browser request; it cannot roll back work already accepted by the server. Progress and results distinguish ready, failed, cancelled, and skipped pairs. At a pause or after a batch stops, **Download ZIP** packages the successful endpoint CSVs byte for byte, with names prefixed by league ID and season. Nothing downloads automatically in batch mode. Results stay in the current page until you leave or start another batch. Very large exports can exhaust browser memory or exceed classic ZIP limits (under 4 GiB and fewer than 65,535 entries); use a smaller selection in that case.
 
-Return `401` for invalid or expired tokens and `{ message }` for API errors. The client requires an `exp` claim, keeps the access token in tab-scoped session storage, and validates the session via `/auth/me` before granting route access. Expiry, unauthorized responses, and logout remove the local session. Production authentication requires a backend that issues and verifies JWTs, stores real accounts securely, and enforces authorization at every protected endpoint. The MSW signing key is a public demo fixture. Session storage is accessible to page scripts; for production, consider a server-managed `HttpOnly` cookie session instead of browser-stored bearer tokens.
+Login and signup return a signed JWT with `exp = iat + 3600` (60 minutes in the MSW demo). The frontend uses the token's actual `exp` and does not extend or refresh it. The token is stored in `localStorage` under `football-stats.access-token`, so it can survive reloads and be restored in a fresh same-origin tab. Before granting route access, the client checks `exp` and verifies the session and current profile via `GET /auth/me` with the bearer token. Invalid or expired tokens receive `401 { message }`. Logout, expiry, or an authenticated `401` clears the matching stored token; other same-origin tabs pick up sign-in and sign-out changes. Old tab-scoped tokens are not migrated.
+
+Production authentication requires a backend that issues and verifies JWTs, stores real accounts securely, and enforces authorization at every protected endpoint. The MSW signing key is a public demo fixture. Local storage is accessible to page scripts; for production, consider a server-managed `HttpOnly` cookie session instead of browser-stored bearer tokens.
 
 ## Project layout and checks
 
