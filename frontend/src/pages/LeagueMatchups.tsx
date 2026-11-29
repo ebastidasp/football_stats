@@ -12,12 +12,12 @@ import { useAuth } from '../hooks/useAuth'
 import { keepPageMetadata } from '../hooks/useServerPagination'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
 import { defaultMatchOrdering, readMatchOrdering } from '../schemas/football'
-import { api } from '../services/api'
+import { footballService } from '../services/football.service'
 import { collectPages } from '../utils/collectPages'
 import { parsePositiveId } from '../utils/parsePositiveId'
 
 function SeasonMatches({ leagueId, season }: { leagueId: number; season: number }) {
-  const { token, sessionId } = useAuth()
+  const { sessionId } = useAuth()
   const { state } = useLocation()
   const [params, setParams] = useSearchParams()
   const teamA = parsePositiveId(params.get('teamA'))
@@ -35,7 +35,7 @@ function SeasonMatches({ leagueId, season }: { leagueId: number; season: number 
   const queryKey = ['private', sessionId, 'football', 'played-matches', leagueId, season, pair, sort, order, size, offset]
   const teams = useQuery({
     queryKey: ['private', sessionId, 'football', 'team-options', leagueId, season],
-    queryFn: ({ signal }) => collectPages((page) => api.football.teams({ token: token!, signal }, { leagueId, season, ...page })),
+    queryFn: ({ signal }) => collectPages((page) => footballService.teams({ sessionId, signal }, { leagueId, season, ...page })),
     retry: false,
   })
   const matches = useQuery({
@@ -43,7 +43,7 @@ function SeasonMatches({ leagueId, season }: { leagueId: number; season: number 
     placeholderData: keepPageMetadata(queryKey),
     queryFn: ({ signal }) => {
       const filters = { leagueId, season, limit: size, offset, playedOnly: true, sort: requestedSort, order: requestedOrder } as const
-      return api.football.matches({ token: token!, signal }, pair.length === 2 ? { ...filters, teamA: pair[0], teamB: pair[1] } : filters)
+      return footballService.matches({ sessionId, signal }, pair.length === 2 ? { ...filters, teamA: pair[0], teamB: pair[1] } : filters)
     },
     retry: false,
   })
@@ -103,7 +103,7 @@ function SeasonMatches({ leagueId, season }: { leagueId: number; season: number 
 }
 
 export default function LeagueMatchups() {
-  const { token, sessionId } = useAuth()
+  const { sessionId } = useAuth()
   const { leagueId: routeId } = useParams()
   const [params, setParams] = useSearchParams()
   const { state } = useLocation()
@@ -113,7 +113,7 @@ export default function LeagueMatchups() {
   const invalidYear = requested !== null && (!requestedYear || requestedYear < 1900 || requestedYear > 9999)
   const catalog = useQuery({
     queryKey: ['private', sessionId, 'football', 'league-seasons', leagueId],
-    queryFn: ({ signal }) => api.football.leagueCatalog({ token: token!, signal }, { leagueId }),
+    queryFn: ({ signal }) => footballService.leagueCatalog({ sessionId, signal }, { leagueId }),
     enabled: !!leagueId,
     retry: false,
   })

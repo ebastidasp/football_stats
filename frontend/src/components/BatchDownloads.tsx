@@ -3,7 +3,8 @@ import { Notice } from './common/Notice'
 import { useToast } from '../hooks/useToast'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DownloadInput, LeagueRow } from '../schemas/football'
-import { api, ApiError, errorMessage, isRequestCancelled } from '../services/api'
+import { footballService } from '../services/football.service'
+import { ApiError, errorMessage, isRequestCancelled } from '../services/http'
 import { saveDownload } from '../utils/saveDownload'
 import BatchLeaguePicker, { type BatchLeague } from './BatchLeaguePicker'
 import DownloadDatasetField from './DownloadDatasetField'
@@ -13,7 +14,7 @@ const liveChunkSize = 10
 type Dataset = DownloadInput['dataset']
 type Source = DownloadInput['source']
 type Pair = { league: BatchLeague; season: number }
-type CsvFile = Awaited<ReturnType<typeof api.football.download>>
+type CsvFile = Awaited<ReturnType<typeof footballService.download>>
 type Batch = {
   pairs: Pair[]
   country: string
@@ -40,9 +41,9 @@ function stopReason(cause: unknown, source: Source) {
   if (status === undefined || status >= 500) return 'Stopped after a provider or network failure. Check coverage, availability, and quota before starting another live batch.'
 }
 
-export default function BatchDownloads({ token, country, leagues, seasons, selectedLeagueIds, onSelectedLeagueIdsChange, catalogRows, providerOptions, dataset, onDatasetChange,
+export default function BatchDownloads({ sessionId, country, leagues, seasons, selectedLeagueIds, onSelectedLeagueIdsChange, catalogRows, providerOptions, dataset, onDatasetChange,
   onBusyChange, onUnauthorized, onLiveFinished, onGrantDenied }: {
-  token: string
+  sessionId: string
   country: string
   leagues: BatchLeague[]
   seasons: number[]
@@ -75,7 +76,7 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
       mounted.current = false
       active.current?.abort()
     }
-  }, [token])
+  }, [sessionId])
 
   const canImport = providerOptions?.canImport === true
   const first = Number(start)
@@ -131,7 +132,7 @@ export default function BatchDownloads({ token, country, leagues, seasons, selec
         current = { ...current, cursor: current.cursor + 1 }
         setBatch(current)
         try {
-          const file = await api.football.download({ token, signal: controller.signal }, {
+          const file = await footballService.download({ sessionId, signal: controller.signal }, {
             leagueId: pair.league.id, season: pair.season, dataset: initial.dataset, source: initial.source,
           })
           if (controller.signal.aborted) throw controller.signal.reason

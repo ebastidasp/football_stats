@@ -10,12 +10,13 @@ import DownloadDatasetField from '../components/DownloadDatasetField'
 import { SearchableSelect } from '../components/common/SearchableSelect'
 import { useAuth } from '../hooks/useAuth'
 import { saveDownload } from '../utils/saveDownload'
-import { api, ApiError, errorMessage, isRequestCancelled } from '../services/api'
+import { footballService } from '../services/football.service'
+import { ApiError, errorMessage, isRequestCancelled } from '../services/http'
 import { useMockApi } from '../config/env'
 import type { DownloadInput } from '../schemas/football'
 
 export default function Downloads() {
-  const { token, user, sessionId, signOut } = useAuth()
+  const { user, sessionId, signOut } = useAuth()
   const message = useToast()
   const queryClient = useQueryClient()
   const footballKey = ['private', sessionId, 'football']
@@ -33,18 +34,18 @@ export default function Downloads() {
 
   const catalog = useQuery({
     queryKey: [...footballKey, 'league-catalog'],
-    queryFn: ({ signal }) => api.football.leagueCatalog({ token: token!, signal }),
-    enabled: !!token,
+    queryFn: ({ signal }) => footballService.leagueCatalog({ sessionId, signal }),
+    enabled: !!sessionId,
     retry: false,
   })
   const options = useQuery({
     queryKey: ['private', sessionId, 'football-import-options'],
-    queryFn: ({ signal }) => api.football.importOptions({ token: token!, signal }),
-    enabled: !!token,
+    queryFn: ({ signal }) => footballService.importOptions({ sessionId, signal }),
+    enabled: !!sessionId,
     retry: false,
   })
 
-  useLayoutEffect(() => () => active.current?.abort(), [token])
+  useLayoutEffect(() => () => active.current?.abort(), [sessionId])
   useEffect(() => {
     if ([catalog.error, options.error].some((cause) => cause instanceof ApiError && cause.status === 401)) signOut()
   }, [catalog.error, options.error, signOut])
@@ -94,13 +95,13 @@ export default function Downloads() {
   }
 
   async function download(requestedSource: DownloadInput['source'] | null = source) {
-    if (!selected || !requestedSource || !token || active.current) return
+    if (!selected || !requestedSource || !sessionId || active.current) return
     const controller = new AbortController()
     active.current = controller
     setPendingSource(requestedSource)
     clearFeedback()
     try {
-      const file = await api.football.download({ token, signal: controller.signal }, { leagueId: selected.id, season: year, dataset, source: requestedSource })
+      const file = await footballService.download({ sessionId, signal: controller.signal }, { leagueId: selected.id, season: year, dataset, source: requestedSource })
       if (controller.signal.aborted) return
       if (requestedSource === 'provider') void queryClient.invalidateQueries({ queryKey: footballKey })
       saveDownload(file)
@@ -167,8 +168,8 @@ export default function Downloads() {
               ...countries.map((name) => ({ value: name, label: name })),
             ]} />
         </div>
-        {token && <div hidden={mode !== 'batch'}>
-          <BatchDownloads key={sessionId} token={token} country={country} leagues={scopedLeagues} seasons={seasons} dataset={dataset}
+        {sessionId && <div hidden={mode !== 'batch'}>
+          <BatchDownloads key={sessionId} sessionId={sessionId} country={country} leagues={scopedLeagues} seasons={seasons} dataset={dataset}
             selectedLeagueIds={batchLeagueIds} onSelectedLeagueIdsChange={setBatchLeagueIds}
             catalogRows={catalog.isSuccess ? catalogRows : undefined}
             providerOptions={options.isSuccess && !options.isFetching ? options.data : undefined}

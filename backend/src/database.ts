@@ -14,7 +14,7 @@ export function databaseError(error: unknown) {
   return { code: failure?.parent?.code ?? failure?.code, routine: failure?.parent?.routine ?? failure?.routine }
 }
 
-const latestMigration = '20261129135919-backfill-league-tiers.ts'
+const latestMigration = '20261129172133-add-match-team-statistics.ts'
 
 // Keep the legacy row as the shared lock for football writes, not for readiness checks.
 export async function lockFootballWrites(db: Database, transaction: Transaction) {

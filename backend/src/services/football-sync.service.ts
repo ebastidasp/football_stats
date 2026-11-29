@@ -79,10 +79,19 @@ export function createFootballSyncService(db: Database, api: ApiFootballClient) 
 
       await Membership.bulkCreate([...teams.keys()].map((team_id) => ({ league_id: leagueId, season, team_id })),
         { ignoreDuplicates: true, returning: false, transaction })
-      // Keep storage-only shots/corners out of ordinary fixture refreshes.
+      const priorMatches = new Map((await Match.findAll({ where: { id: matches.map(({ id }) => id) },
+        attributes: ['id', 'league_id', 'season', 'home_team_id', 'away_team_id'], transaction }))
+        .map((row) => [row.get().id, row.get()]))
+      const corrected = matches.filter((match) => {
+        const prior = priorMatches.get(match.id)
+        return prior && (prior.league_id !== match.league_id || prior.season !== match.season
+          || prior.home_team_id !== match.home_team_id || prior.away_team_id !== match.away_team_id)
+      }).map(({ id }) => id)
+      // Keep fill-only counts and same-identity batches out of ordinary fixture refreshes.
       await Match.bulkCreate(matches, { transaction, returning: false, updateOnDuplicate: [
         'league_id', 'season', 'home_team_id', 'away_team_id', 'venue_id', 'kickoff_at', 'round', 'status', 'home_goals', 'away_goals',
       ] })
+      if (corrected.length) await Match.update({ home_statistics: null, away_statistics: null }, { where: { id: corrected }, transaction })
       await rebuildTeamElo(db, transaction)
     })
     return { leagueId, season, teams: teams.size, matches: matches.length }

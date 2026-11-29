@@ -14,6 +14,89 @@ async function fillLogin(page: Page, password = 'football-stats-demo', role: 'us
 const fillAdminLogin = (page: Page) => fillLogin(page, 'football-stats-demo', 'admin')
 const demoAccessPath = '/api/admin/users/6d4ab441-3b7c-4a9a-8e14-000000000002/import-access'
 
+test('unknown routes stay at the requested URL and offer keyboard recovery to Home', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const main = page.getByRole('main')
+  const heading = main.getByRole('heading', { name: '404 Page not found', level: 1 })
+  for (const path of ['/missing?source=bookmark#details', '/dashboard/unknown', '/404']) {
+    await page.goto(path)
+    await expect(heading).toBeVisible()
+    await expect(page).toHaveURL(path)
+  }
+  await expect(page).toHaveTitle('Page not found | Football Stats')
+  await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await expect(heading).toBeFocused()
+  const home = main.getByRole('link', { name: 'Back to Home' })
+  await page.keyboard.press('Tab')
+  await expect(home).toBeFocused()
+  await expect(home).toHaveCSS('outline-style', 'solid')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL('/')
+  await expect(page.getByRole('heading', { name: /Follow the game/ })).toBeVisible()
+  await expect(page).not.toHaveTitle('Page not found | Football Stats')
+})
+
+test('unknown dashboard routes stay visible while verifying a restored session and recover to Dashboard', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/login')
+  await fillLogin(page)
+  await expect(page.getByRole('heading', { name: 'Football dashboard' })).toBeVisible()
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      if (new URL(String(input), location.href).pathname === '/api/auth/me') {
+        await new Promise<void>((resolve) => {
+          window.addEventListener('verify-session', () => resolve(), { once: true })
+          document.documentElement.dataset.profilePending = 'true'
+        })
+      }
+      return originalFetch(input, init)
+    }
+  })
+
+  await page.goto('/dashboard/unknown?source=bookmark#details')
+  const main = page.getByRole('main')
+  await expect(main.getByRole('heading', { name: '404 Page not found' })).toBeVisible()
+  const recovery = main.getByRole('link', { name: 'Back to Home' })
+  await expect(recovery).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280)
+  await page.keyboard.press('Tab')
+  await expect(recovery).toBeFocused()
+  await expect(page.locator('html')).toHaveAttribute('data-profile-pending', 'true')
+  await page.evaluate(() => window.dispatchEvent(new Event('verify-session')))
+  const dashboard = main.getByRole('link', { name: 'Back to Dashboard' })
+  await expect(dashboard).toBeFocused()
+  await expect(page).toHaveURL('/dashboard/unknown?source=bookmark#details')
+
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL('/dashboard')
+  await expect(page.getByRole('heading', { name: 'Football dashboard' })).toBeVisible()
+})
+
+test('unknown dashboard routes do not require a successful session check', async ({ page }) => {
+  await page.goto('/login')
+  await fillLogin(page)
+  await expect(page.getByRole('heading', { name: 'Football dashboard' })).toBeVisible()
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      if (new URL(String(input), location.href).pathname === '/api/auth/me') {
+        document.documentElement.dataset.profileFailed = 'true'
+        return Response.json({ message: 'Service unavailable.' }, { status: 503 })
+      }
+      return originalFetch(input, init)
+    }
+  })
+
+  await page.goto('/dashboard/unknown')
+  await expect(page.locator('html')).toHaveAttribute('data-profile-failed', 'true')
+  await expect(page.getByRole('heading', { name: '404 Page not found' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', '/')
+  await expect(page).toHaveURL('/dashboard/unknown')
+})
+
 function trackExports(page: Page) {
   const requests: unknown[] = []
   page.on('request', (request) => {
@@ -35,6 +118,21 @@ async function chooseBatchRange(page: Page, start: string, end: string) {
   await chooseOption(page.getByRole('combobox', { name: 'Export mode' }), 'Batch export')
   await chooseOption(page.getByRole('combobox', { name: 'Start season' }), start)
   await chooseOption(page.getByRole('combobox', { name: 'End season' }), end)
+}
+
+async function replaceDemoSession(page: Page, role: 'user' | 'admin', release: string) {
+  return page.evaluate(async ({ role, release }) => {
+    const response = await fetch('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: role === 'admin' ? 'demo-admin@football-stats.test' : 'demo@football-stats.test', password: 'football-stats-demo' }),
+    })
+    if (!response.ok) throw new Error(`Replacement login failed: ${response.status}`)
+    const { token } = await response.json()
+    // Change storage without delivering the storage event before the old operation resumes.
+    localStorage.setItem('football-stats.access-token', token)
+    window.dispatchEvent(new Event(release))
+    return token
+  }, { role, release })
 }
 
 async function getBatchZip(page: Page, count: number, filename: string) {
@@ -332,6 +430,35 @@ test('batch session expiry reports only the 401 and stops before requesting the 
   expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
 })
 
+test('a running batch cannot continue after the stored account changes', async ({ page }) => {
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window)
+    let started = 0
+    window.fetch = async (input, init) => {
+      if (!String(input).endsWith('/api/football/download')) return originalFetch(input, init)
+      document.documentElement.dataset.batchStarted = String(++started)
+      if (started === 1) await new Promise<void>((resolve) => window.addEventListener('finish-old-export', () => resolve(), { once: true }))
+      return new Response('fixture\n1\n', { headers: {
+        'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="matches.csv"',
+        'X-Result-Message': 'CSV from the previous account.',
+      } })
+    }
+  })
+  await page.goto('/dashboard/downloads')
+  await fillAdminLogin(page)
+  await chooseBatchRange(page, '2022', '2024')
+  await page.getByRole('checkbox', { name: /Premier League/ }).check()
+  await page.getByRole('button', { name: 'Start live imports (3 pairs)' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-batch-started', '1')
+  const replacement = await replaceDemoSession(page, 'user', 'finish-old-export')
+
+  await expect(page.getByRole('combobox', { name: 'Export mode' })).toHaveValue('Single league')
+  await expect(page.locator('html')).toHaveAttribute('data-batch-started', '1')
+  await expect(page.getByTestId('toast-error')).toHaveCount(0)
+  await expect(page.getByText('CSV from the previous account.')).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBe(replacement)
+})
+
 test('cancelling a live batch aborts the current request and keeps completed CSVs', async ({ page }) => {
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch.bind(window)
@@ -462,27 +589,52 @@ test('a stale profile 401 does not clear a newer stored session', async ({ page 
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-old-profile-pending', 'true')
 
-  const replacement = await page.evaluate(async () => {
-    const response = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'demo-admin@football-stats.test', password: 'football-stats-demo' }),
-    })
-    if (!response.ok) throw new Error(`Replacement login failed: ${response.status}`)
-    const { token } = await response.json()
-    // A same-tab write leaves the old state in place, as if a storage event has not arrived yet.
-    localStorage.setItem('football-stats.access-token', token)
-    window.dispatchEvent(new Event('reject-old-profile'))
-    return token
-  })
+  const replacement = await replaceDemoSession(page, 'admin', 'reject-old-profile')
   await expect(page.getByText(/Welcome, Demo Admin/)).toBeVisible()
   expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBe(replacement)
+})
+
+test('catalog pagination discards an old account’s first page instead of fetching its next page', async ({ page }) => {
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window)
+    let firstBearer: string | null = null
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input), location.href)
+      if (url.pathname !== '/api/football/leagues') return originalFetch(input, init)
+      if (url.searchParams.get('offset') !== '0') {
+        document.documentElement.dataset.catalogContinued = 'yes'
+        return originalFetch(input, init)
+      }
+      const bearer = new Headers(init?.headers).get('Authorization')
+      firstBearer ??= bearer
+      if (bearer !== firstBearer) return originalFetch(input, init)
+      const response = await originalFetch(input, init)
+      const result = await response.json()
+      await new Promise<void>((resolve) => {
+        window.addEventListener('finish-old-catalog', () => resolve(), { once: true })
+        document.documentElement.dataset.catalogPending = 'yes'
+      })
+      return Response.json({ ...result, rows: Array.from({ length: 100 }, () => result.rows[0]), total: 101 })
+    }
+  })
+  await page.goto('/login')
+  await fillLogin(page)
+  await expect(page.locator('html')).toHaveAttribute('data-catalog-pending', 'yes')
+  await replaceDemoSession(page, 'admin', 'finish-old-catalog')
+
+  await expect(page.getByText(/Welcome, Demo Admin/)).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Premier League' })).toBeVisible()
+  await expect(page.locator('html')).not.toHaveAttribute('data-catalog-continued')
+  await expect(page.getByTestId('toast-error')).toHaveCount(0)
 })
 
 test('the retired data URL follows the fallback and the guest header sticks when wrapped', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 420 })
   await page.goto('/dashboard/data')
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page.getByRole('heading', { name: '404 Page not found' })).toBeVisible()
+  await expect(page).toHaveURL('/dashboard/data')
+  await page.getByRole('link', { name: 'Back to Home' }).click()
+  await expect(page).toHaveURL('/')
   await expect(page.getByRole('heading', { name: /follow the game/i })).toBeVisible()
   const header = page.getByRole('banner')
   await page.evaluate(() => window.scrollTo(0, 400))
@@ -495,6 +647,9 @@ test('the retired data URL follows the fallback and the guest header sticks when
   await fillLogin(page)
   await expect(page).toHaveURL(/\/dashboard$/)
   await page.goto('/dashboard/data')
+  await expect(page.getByRole('heading', { name: '404 Page not found' })).toBeVisible()
+  await expect(page).toHaveURL('/dashboard/data')
+  await page.getByRole('link', { name: 'Back to Dashboard' }).click()
   await expect(page).toHaveURL(/\/dashboard$/)
   await expect(page.getByRole('heading', { name: 'Football dashboard' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Browse Data' })).toHaveCount(0)
@@ -1120,13 +1275,27 @@ test.describe('stored football data', () => {
   })
 })
 
-test('only admins see user management; direct access and the API deny regular users', async ({ page }) => {
+test('regular users are redirected from user management without making admin requests', async ({ page }) => {
+  const adminRequests: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/admin/')) adminRequests.push(request.url())
+  })
   await page.goto('/dashboard/admin/users')
   await expect(page).toHaveURL(/\/login$/)
   await fillLogin(page)
-  await expect(page).toHaveURL(/\/dashboard\/admin\/users$/)
-  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(page.getByRole('heading', { name: 'Football dashboard' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Manage Users' })).toHaveCount(0)
+
+  await page.getByRole('link', { name: 'Today’s Games' }).click()
+  await expect(page).toHaveURL(/\/dashboard\/today$/)
+  await page.goto('/dashboard/admin/users')
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/dashboard\/today$/)
+  expect(adminRequests).toEqual([])
+
+  // The mock API independently rejects anonymous and non-admin requests.
   const statuses = await page.evaluate(async (path) => {
     const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }
     return [
@@ -1136,6 +1305,20 @@ test('only admins see user management; direct access and the API deny regular us
     ]
   }, demoAccessPath)
   expect(statuses).toEqual([401, 403, 403])
+})
+
+test('returns an administrator to their original user management link after login', async ({ page }) => {
+  const target = '/dashboard/admin/users?source=bookmark#accounts'
+  await page.goto(target)
+  await expect(page).toHaveURL(/\/login$/)
+  await fillAdminLogin(page)
+  await expect(page).toHaveURL(target)
+  await expect(page.getByRole('heading', { name: 'Manage Users' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Implicit (admin)' })).toBeVisible()
+
+  await page.reload()
+  await expect(page).toHaveURL(target)
+  await expect(page.getByRole('cell', { name: 'Implicit (admin)' })).toBeVisible()
 })
 
 test('admin pages users and can grant and revoke live access without changing saved access', async ({ page }) => {
@@ -1558,7 +1741,7 @@ test.describe('match details', () => {
     expectSavedReadBeforePost(requests)
     const awayStats = page.getByRole('region', { name: 'Chelsea', exact: true }).locator('dd')
     await expect(page.getByRole('region', { name: 'Arsenal vs Chelsea' })).toContainText('2–1 · Full time')
-    await expect(page.getByRole('main').getByRole('status')).toContainText('Checking for missing shots and corners')
+    await expect(page.getByRole('main').getByRole('status')).toContainText('Checking for missing statistics')
     await expect(awayStats).toHaveText(['1497', '—', '4'])
     await page.evaluate(() => window.dispatchEvent(new Event('release-statistics')))
     await expect(awayStats).toHaveText(['1497', '7', '4'])
@@ -1579,6 +1762,57 @@ test.describe('match details', () => {
     expect(requests.filter((request) => request.startsWith('POST'))).toEqual([`POST ${statisticsApi}`])
   })
 
+  test('backfills empty team batches on demand even when all four legacy counts are saved', async ({ page }) => {
+    const requests = trackMatchRequests(page)
+    const matchUrl = '/api/football/matches/20240391'
+    await page.goto('/dashboard/matches/20240391')
+    const saved = page.waitForResponse((response) => new URL(response.url()).pathname === matchUrl)
+    await fillAdminLogin(page)
+    const counts = { homeShots: 10, awayShots: 0, homeCorners: 0, awayCorners: 4 }
+    expect(await (await saved).json()).toMatchObject({ ...counts, homeStatistics: [], awayStatistics: [] })
+    const stats = page.getByRole('region', { name: 'Team statistics' })
+    await expect(stats).toContainText('No team statistics have been saved for this match.')
+    await expect(importStats(page)).toBeEnabled()
+    expect(new Set(requests)).toEqual(new Set([`GET ${matchUrl}`]))
+
+    const posted = page.waitForResponse((response) => new URL(response.url()).pathname === `${matchUrl}/statistics`)
+    await importStats(page).click()
+    expect(await (await posted).json()).toMatchObject({ outcome: 'complete', match: counts })
+    await expect(stats.getByRole('row', { name: /Ball Possession/ }).getByRole('cell')).toHaveText(['56%', '44%'])
+    await expect(stats.getByRole('row', { name: /Direct Free Kicks/ }).first().getByRole('cell')).toHaveText(['0', 'Unavailable'])
+    await expect(stats.getByRole('rowheader', { name: 'Total Shots', exact: true })).toHaveCount(0)
+    await expect(stats.getByRole('rowheader', { name: 'Corner Kicks', exact: true })).toHaveCount(0)
+    await expect(importStats(page)).toHaveCount(0)
+
+    await page.getByRole('link', { name: 'Back to league results' }).click()
+    const readAgain = page.waitForResponse((response) => new URL(response.url()).pathname === matchUrl)
+    await page.getByRole('link', { name: /Match details: Chelsea vs Arsenal/ }).click()
+    expect(await (await readAgain).json()).toMatchObject({
+      homeStatistics: expect.arrayContaining([{ type: 'Direct Free Kicks', value: 0 }]),
+      awayStatistics: expect.arrayContaining([{ type: 'Direct Free Kicks', value: null }]),
+    })
+    await expect(stats.getByRole('row', { name: /Ball Possession/ }).getByRole('cell')).toHaveText(['56%', '44%'])
+    expect(requests.filter((request) => request.startsWith('POST'))).toEqual([`POST ${matchUrl}/statistics`])
+  })
+
+  test('accepts omitted batches from an older detail response', async ({ page }) => {
+    await page.addInitScript(() => {
+      const original = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const response = await original(input, init)
+        if (!new URL(String(input), location.href).pathname.endsWith('/matches/20240390')) return response
+        const body = await response.json()
+        delete body.homeStatistics
+        delete body.awayStatistics
+        return Response.json(body)
+      }
+    })
+    await page.goto('/dashboard/matches/20240390')
+    await fillLogin(page)
+    await expect(page.getByRole('region', { name: 'Team statistics' })).toContainText('No team statistics have been saved for this match.')
+    await expect(importStats(page)).toHaveCount(0)
+  })
+
   for (const provider of ['empty', 'partial', 'busy'] as const) {
     test(`preserves the fixture with ${provider} provider stats and does not repeat the POST`, async ({ page }) => {
       const requests = trackMatchRequests(page)
@@ -1589,7 +1823,7 @@ test.describe('match details', () => {
       await fillAdminLogin(page)
       await importStats(page).click()
       const homeStats = page.getByRole('region', { name: 'Chelsea', exact: true }).locator('dd')
-      const status = provider === 'busy' ? 'Could not check for missing shots and corners. Showing saved statistics.'
+      const status = provider === 'busy' ? 'Could not check for missing statistics. Showing saved data.'
         : provider === 'partial' ? 'Some shots and corners data is unavailable.' : 'Shots and corners are unavailable.'
       const statisticsResponse = await posted
       expect(statisticsResponse.status()).toBe(provider === 'busy' ? 503 : 200)
@@ -1598,6 +1832,12 @@ test.describe('match details', () => {
       await expect(page.getByRole('region', { name: 'Chelsea vs Liverpool' })).toContainText('1–1 · Full time')
       await expect(page.getByRole('status').filter({ hasText: status })).toBeVisible()
       await expect(homeStats).toHaveText(provider === 'partial' ? ['1506', '10', '0'] : ['1506', '—', '—'])
+      const teamStats = page.getByRole('region', { name: 'Team statistics' })
+      if (provider === 'partial') {
+        await expect(teamStats.getByRole('row', { name: /Ball Possession/ }).getByRole('cell')).toHaveText(['56%', 'Not saved'])
+      } else {
+        await expect(teamStats).toContainText('No team statistics have been saved for this match.')
+      }
       await page.getByRole('link', { name: 'Back to league results' }).click()
       await page.getByRole('link', { name: /Match details: Chelsea vs Liverpool/ }).click()
       await expect(page.getByRole('region', { name: 'Chelsea vs Liverpool' })).toBeVisible()
@@ -1639,7 +1879,7 @@ test.describe('match details', () => {
     await fillAdminLogin(page)
     await importStats(page).click()
     await posted
-    await expect(page.getByText('Checking for missing shots and corners…')).toBeVisible()
+    await expect(page.getByText('Checking for missing statistics…')).toBeVisible()
     await page.getByRole('link', { name: 'Back to league results' }).click()
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('football-stats.test-statistics-aborted'))).toBe('true')
     const readAgain = page.waitForResponse((res) => new URL(res.url()).pathname === detailsApi)
@@ -1757,10 +1997,22 @@ test.describe('match details', () => {
     await expect(home.getByRole('link', { name: 'Arsenal' })).toHaveAttribute('href', '/dashboard/teams?teamId=390')
     await expect(home.locator('dd')).toHaveText(['1504', '10', '0'])
     await expect(away.locator('dd')).toHaveText(['1497', '—', '4'])
+    const stats = page.getByRole('table', { name: 'Team statistics' })
+    await expect(stats.getByRole('columnheader')).toHaveText(['Statistic', 'Arsenal (Home)', 'Chelsea (Away)'])
+    await expect(stats.getByRole('row', { name: /Ball Possession/ }).getByRole('cell')).toHaveText(['56%', '44%'])
+    const freeKicks = stats.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Direct Free Kicks', exact: true }) })
+    await expect(freeKicks).toHaveCount(2)
+    await expect(freeKicks.nth(0).getByRole('cell')).toHaveText(['0', 'Unavailable'])
+    await expect(freeKicks.nth(1).getByRole('cell')).toHaveText(['2', '3'])
+    await expect(stats.getByRole('row', { name: /Total Shots/ }).getByRole('cell')).toHaveText(['11', 'Unavailable'])
+    const breakdown = stats.getByRole('row', { name: /Provider Breakdown/ })
+    await expect(breakdown.getByRole('cell')).toHaveText(['{"periods":[0,null],"note":"<b>sample</b>","__proto__":"provider data"}', 'Not saved'])
+    await expect(breakdown.locator('b')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Show menu' })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     await page.setViewportSize({ width: 1100, height: 844 })
     await expect(page.getByRole('navigation', { name: 'Dashboard menu' })).toBeVisible()
+    await expect(stats.getByRole('columnheader', { name: 'Chelsea (Away)' })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1100)
     await page.getByRole('link', { name: 'Back to league results' }).click()
     await expect(page).toHaveURL(/\/dashboard\/leagues\/39\?season=2024$/)
@@ -1804,18 +2056,23 @@ test.describe('match details', () => {
     const requests = trackMatchRequests(page)
     await page.addInitScript(() => {
       const original = window.fetch.bind(window)
-      let malformed = true
-      window.addEventListener('restore-match', () => { malformed = false }, { once: true })
+      let malformed = 'counts'
+      window.addEventListener('try-batches', () => { malformed = 'batches' }, { once: true })
+      window.addEventListener('restore-match', () => { malformed = '' }, { once: true })
       window.fetch = async (input, init) => {
         const response = await original(input, init)
         if (!malformed || new URL(String(input), location.href).pathname !== '/api/football/matches/20240390') return response
-        return Response.json({ ...await response.json(), homeShots: '10' })
+        const badFields = malformed === 'counts' ? { homeShots: '10' } : { homeStatistics: [{ type: 'Direct Free Kicks' }] }
+        return Response.json({ ...await response.json(), ...badFields })
       }
     })
     await page.goto('/dashboard/matches/20240390')
     await fillAdminLogin(page)
     await expect(page.locator('.match-details').getByRole('alert')).toContainText('The API returned an unexpected response.')
     expect(new Set(requests)).toEqual(new Set([`GET ${detailsApi}`]))
+    await page.evaluate(() => window.dispatchEvent(new Event('try-batches')))
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.locator('.match-details').getByRole('alert')).toContainText('The API returned an unexpected response.')
     await page.evaluate(() => window.dispatchEvent(new Event('restore-match')))
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByRole('region', { name: 'Arsenal vs Chelsea' })).toBeVisible()

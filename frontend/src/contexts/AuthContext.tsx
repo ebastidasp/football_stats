@@ -1,67 +1,36 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { ZodType } from 'zod'
-import { loginSchema, signupSchema } from '../schemas/auth'
-import { api, ApiError } from '../services/api'
+import { authService } from '../services/auth.service'
+import { ApiError } from '../services/http'
+import { tokenService } from '../services/token.service'
 import { readExpiry } from '../utils/jwt'
 import { AuthContext } from './auth-context'
 
-const storageKey = 'football-stats.access-token'
-
-function createSession(token: string, expiry = readExpiry(token)) {
-  return { token, id: crypto.randomUUID(), expiry, expired: expiry <= Date.now() }
-}
-
-function readStoredSession() {
-  const token = localStorage.getItem(storageKey)
-  return token === null ? null : createSession(token)
-}
-
-async function updateStoredToken(update: () => void) {
-  // Serialize writes across tabs where supported so compare-and-remove cannot race a sign-in.
-  if (navigator.locks) await navigator.locks.request(storageKey, update)
-  else update()
-}
-
-function parseCredentials<T>(schema: ZodType<T>, values: unknown) {
-  const validation = schema.safeParse(values)
-  if (!validation.success) throw new ApiError(0, validation.error.issues[0]?.message || 'Check your details.')
-  return validation.data
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
-  const [session, setSession] = useState(readStoredSession)
+  const [session, setSession] = useState(tokenService.getSession)
   const sessionId = session?.id
-  const storedToken = session?.token ?? null
   const expiry = session?.expiry ?? 0
-  const token = session && !session.expired ? session.token : null
+  const active = !!session && !session.expired
   const previousSessionId = useRef(sessionId)
   const profile = useQuery({
     queryKey: ['private', sessionId, 'profile'],
-    queryFn: ({ signal }) => api.auth.me({ token: token!, signal }),
-    enabled: !!token,
+    queryFn: ({ signal }) => authService.me({ sessionId, signal }),
+    enabled: active,
     retry: false,
   })
   const rejected = profile.error instanceof ApiError && profile.error.status === 401
 
-  const syncSession = useCallback(() => {
-    const next = readStoredSession()
-    setSession((current) => current?.token === next?.token && current?.expired === next?.expired ? current : next)
-  }, [])
-
   useEffect(() => {
-    function onStorage(event: StorageEvent) {
-      if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) syncSession()
-    }
-    window.addEventListener('storage', onStorage)
-    // Catch writes between the initial read and listener registration too.
+    const syncSession = () => setSession(tokenService.getSession())
+    const unsubscribe = tokenService.subscribe(syncSession)
+    // Catch storage changes between the initial read and listener registration.
     const timer = window.setTimeout(syncSession, 0)
     return () => {
       window.clearTimeout(timer)
-      window.removeEventListener('storage', onStorage)
+      unsubscribe()
     }
-  }, [syncSession])
+  }, [])
 
   useEffect(() => {
     const previous = previousSessionId.current
@@ -70,15 +39,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [sessionId, queryClient])
 
   const signOut = useCallback(() => {
-    if (storedToken === null) return
-    void updateStoredToken(() => {
-      if (localStorage.getItem(storageKey) === storedToken) localStorage.removeItem(storageKey)
-      syncSession()
-    })
-  }, [storedToken, syncSession])
+    if (sessionId) void tokenService.clear(sessionId)
+  }, [sessionId])
 
   useEffect(() => {
-    if (storedToken === null) return
+    if (!sessionId) return
     let timer: number
     function schedule() {
       timer = window.setTimeout(() => {
@@ -88,33 +53,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     schedule()
     return () => window.clearTimeout(timer)
-  }, [storedToken, expiry, rejected, signOut])
+  }, [sessionId, expiry, rejected, signOut])
 
   async function signIn(mode: 'login' | 'signup', values: unknown, signal: AbortSignal) {
     const { token: nextToken, message } = mode === 'signup'
-      ? await api.auth.signup(parseCredentials(signupSchema, values), signal)
-      : await api.auth.login(parseCredentials(loginSchema, values), signal)
-    const nextExpiry = readExpiry(nextToken)
-    if (nextExpiry <= Date.now()) throw new ApiError(0, 'The API returned an invalid or expired session.')
-    const user = await api.auth.me({ token: nextToken, signal })
-    await updateStoredToken(() => {
-      signal.throwIfAborted()
-      const next = createSession(nextToken, nextExpiry)
-      if (next.expired) throw new ApiError(0, 'The API returned an invalid or expired session.')
-      localStorage.setItem(storageKey, nextToken)
+      ? await authService.signup(values, signal)
+      : await authService.login(values, signal)
+    const invalidSession = () => new ApiError(0, 'The API returned an invalid or expired session.')
+    if (readExpiry(nextToken) <= Date.now()) throw invalidSession()
+    const user = await authService.verifyCandidate(nextToken, signal)
+    const saved = await tokenService.save(nextToken, signal, (next) => {
       queryClient.setQueryData(['private', next.id, 'profile'], user)
       setSession(next)
     })
+    if (!saved) throw invalidSession()
     return message
   }
 
   return (
     <AuthContext.Provider value={{
-      user: rejected || !token ? undefined : profile.data,
-      token: rejected ? null : token,
-      sessionId,
-      checking: !!token && profile.isPending,
-      sessionError: !!token && profile.isError && !rejected && !profile.data,
+      user: rejected || !active ? undefined : profile.data,
+      sessionId: active && !rejected ? sessionId : undefined,
+      checking: active && profile.isPending,
+      sessionError: active && profile.isError && !rejected && !profile.data,
       retrySession: () => profile.refetch({ throwOnError: true, cancelRefetch: false }),
       signIn,
       signOut,

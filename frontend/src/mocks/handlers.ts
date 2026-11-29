@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { z } from 'zod'
 import mockTeamLogo from '../assets/mock-team.svg?no-inline'
 import { importAccessSchema, loginSchema, signupSchema, userSchema, type User } from '../schemas/auth'
-import { defaultMatchOrdering, downloadInputSchema, knownMatchStatistics, predictionInputSchema, readMatchOrdering, type DownloadInput, type MatchDetail, type MatchOrdering, type MatchRow, type PredictionResponse } from '../schemas/football'
+import { defaultMatchOrdering, downloadInputSchema, knownMatchStatistics, needsMatchStatistics, predictionInputSchema, readMatchOrdering, type DownloadInput, type MatchDetail, type MatchOrdering, type MatchRow, type PredictionResponse } from '../schemas/football'
 import { parsePageParams } from '../schemas/page'
 import { leagues } from '../constants/leagues'
 import { teamHistoryLimit } from '../constants/teamHistory'
@@ -73,7 +73,9 @@ const teamNames = new Map([
 const emptyDemo = sessionStorage.getItem('football-stats.mock-empty') === 'true'
 const denseHistory = sessionStorage.getItem('football-stats.mock-dense-history') === 'true'
 const providerState = sessionStorage.getItem('football-stats.mock-provider-state')
-const storedStatistics = new Map<number, Pick<MatchDetail, 'homeShots' | 'awayShots' | 'homeCorners' | 'awayCorners'>>()
+type MatchCounts = Pick<MatchDetail, 'homeShots' | 'awayShots' | 'homeCorners' | 'awayCorners'>
+type MatchBatches = Pick<MatchDetail, 'homeStatistics' | 'awayStatistics'>
+const storedStatistics = new Map<number, MatchCounts & MatchBatches>()
 const syncedAt = '2025-01-01T00:00:00.000Z'
 const storedPairs = emptyDemo ? [] : [2024, 2023].flatMap((season) => [39, 140].map((leagueId) => ({ leagueId, season, syncedAt })))
 if (sessionStorage.getItem('football-stats.mock-custom') === 'true') storedPairs.push({ leagueId: 987, season: 2018, syncedAt })
@@ -143,22 +145,47 @@ function savedMatchesFor(league: typeof catalogLeagues[number], season: number) 
   }))
 }
 
+function demoTeamStatistics(counts: MatchCounts, partial = false): MatchBatches {
+  return {
+    homeStatistics: [
+      { type: 'Total Shots', value: counts.homeShots },
+      { type: 'Corner Kicks', value: counts.homeCorners },
+      { type: 'Direct Free Kicks', value: 0 },
+      { type: 'Ball Possession', value: '56%' },
+      { type: 'Direct Free Kicks', value: 2 },
+      { type: 'Provider Breakdown', value: { periods: [0, null], note: '<b>sample</b>', ['__proto__']: 'provider data' } },
+    ],
+    awayStatistics: partial ? [] : [
+      { type: 'Ball Possession', value: '44%' },
+      { type: 'Direct Free Kicks', value: null },
+      { type: 'Corner Kicks', value: counts.awayCorners },
+      { type: 'Total Shots', value: counts.awayShots },
+      { type: 'Direct Free Kicks', value: 3 },
+    ],
+  }
+}
+
 function savedMatchDetail(id: number): MatchDetail | undefined {
   for (const { leagueId, season } of storedPairs) {
     const league = catalogLeagues.find((row) => row.id === leagueId)!
     const match = savedMatchesFor(league, season).find((row) => row.id === id)
     if (!match) continue
     const hasSavedCounts = played(match) && id !== 20240392
+    const counts = {
+      homeShots: hasSavedCounts ? 10 : null,
+      awayShots: id === 20240391 ? 0 : null,
+      homeCorners: hasSavedCounts ? 0 : null,
+      awayCorners: hasSavedCounts ? 4 : null,
+    }
     return {
       ...match,
       leagueCountry: league.country,
       venueCity: match.venueName === 'Emirates Stadium' ? 'London' : null,
-      ...(storedStatistics.get(id) ?? {
-        homeShots: hasSavedCounts ? 10 : null,
-        awayShots: id === 20240391 ? 0 : null,
-        homeCorners: hasSavedCounts ? 0 : null,
-        awayCorners: hasSavedCounts ? 4 : null,
-      }),
+      ...counts,
+      homeStatistics: [], awayStatistics: [],
+      // Seed both saved batches on one demo fixture, including a provider count that differs from the legacy summary.
+      ...(id === 20240390 ? demoTeamStatistics({ ...counts, homeShots: 11 }) : {}),
+      ...storedStatistics.get(id),
     }
   }
 }
@@ -389,7 +416,7 @@ export const handlers = [
     const match = savedMatchDetail(id)
     if (!match) return failure('Match not found.', 404)
     if (!isMatchStatisticsEligible(match.status)) return failure('Statistics require a completed fixture.', 409)
-    if (knownMatchStatistics(match) === 4) return mockStatistics(match)
+    if (!needsMatchStatistics(match)) return mockStatistics(match)
     if (providerState === 'busy' || providerState === 'unconfigured') return failure('Football statistics are temporarily unavailable.', 503)
     if (providerState === 'error') return failure('Could not load football statistics from the provider.', 502)
     if (providerState === 'empty') return mockStatistics(match)
@@ -400,8 +427,10 @@ export const handlers = [
       homeCorners: match.homeCorners ?? 0,
       awayCorners: match.awayCorners ?? (partial ? null : 4),
     }
-    storedStatistics.set(id, counts)
-    return mockStatistics({ ...match, ...counts })
+    const batches = demoTeamStatistics(counts, partial)
+    const snapshot = { ...counts, ...batches, awayStatistics: partial ? match.awayStatistics : batches.awayStatistics }
+    storedStatistics.set(id, snapshot)
+    return mockStatistics({ ...match, ...snapshot })
   }),
   http.get('/api/football/teams/:id/profile', async ({ request, params }) => {
     const user = await bearerUser(request)

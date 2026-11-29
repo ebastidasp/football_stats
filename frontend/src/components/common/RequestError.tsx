@@ -1,5 +1,5 @@
 import Button from '@mui/material/Button'
-import { ApiError } from '../../services/api'
+import { ApiError } from '../../services/http'
 import { Notice } from './Notice'
 
 export function RequestError({ title, error, retry }: { title: string; error: unknown; retry?: () => void }) {

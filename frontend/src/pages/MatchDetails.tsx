@@ -2,11 +2,12 @@ import Button from '@mui/material/Button'
 import { Notice } from '../components/common/Notice'
 import { useEffect, useRef } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
+import { MatchStatistics } from '../components/MatchStatistics'
 import { TeamLogo } from '../components/TeamLogo'
 import { RequestError } from '../components/common/RequestError'
 import { useMatchDetails } from '../hooks/useMatchDetails'
 import { knownMatchStatistics } from '../schemas/football'
-import { ApiError, isRequestCancelled } from '../services/api'
+import { ApiError, isRequestCancelled } from '../services/http'
 import { localKickoff, matchStatus } from '../utils/matchPresentation'
 import { parsePositiveId } from '../utils/parsePositiveId'
 
@@ -44,6 +45,10 @@ export default function MatchDetails() {
   const fromLeague = data && previousSearch.get('season') === String(data.season)
   const status = match.error instanceof ApiError ? match.error.status : undefined
   const knownStatistics = data ? knownMatchStatistics(data) : 0
+  const statisticsStatus = statistics.isFetching ? 'Checking for missing statistics…'
+    : statistics.isError && !isRequestCancelled(statistics.error) ? 'Could not check for missing statistics. Showing saved data.'
+      : knownStatistics === 4 ? null
+        : knownStatistics > 0 ? 'Some shots and corners data is unavailable.' : 'Shots and corners are unavailable.'
   return <div className="match-details">
     <h1 ref={heading} tabIndex={-1}>Match details</h1>
     {data ? <Link to={{ pathname: `/dashboard/leagues/${data.leagueId}`, search: fromLeague ? previousSearch.toString() : `season=${data.season}` }}
@@ -71,11 +76,8 @@ export default function MatchDetails() {
                 <TeamStats side="Away" name={data.awayTeam} id={data.awayTeamId} logo={data.awayLogoUrl}
                   elo={data.awayElo} shots={data.awayShots} corners={data.awayCorners} />
               </div>
-              {knownStatistics < 4 && <p role="status" className="muted">
-                {statistics.isFetching ? 'Checking for missing shots and corners…'
-                   : statistics.isError && !isRequestCancelled(statistics.error) ? 'Could not check for missing shots and corners. Showing saved statistics.'
-                    : knownStatistics > 0 ? 'Some shots and corners data is unavailable.' : 'Shots and corners are unavailable.'}
-               </p>}
+              <MatchStatistics match={data} />
+              {statisticsStatus && <p role="status" className="muted">{statisticsStatus}</p>}
               {canImportStatistics && <Button loading={statistics.isFetching} onClick={importStatistics}>Import missing statistics</Button>}
               <p className="muted">A dash means the value is unavailable. Zero is a recorded value.</p>
             </>}

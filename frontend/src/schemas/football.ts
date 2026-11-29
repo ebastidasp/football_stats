@@ -138,6 +138,20 @@ const matchSchema = z.object({
   awayGoals: count.nullable(),
 })
 export const matchesSchema = pageSchema(matchSchema)
+type StatisticValue = z.infer<ReturnType<typeof z.json>>
+
+function isStatisticValue(value: unknown): value is StatisticValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (Array.isArray(value)) return value.every(isStatisticValue)
+  return typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
+    && Object.values(value).every(isStatisticValue)
+}
+
+// Validate without rebuilding provider objects so all own JSON keys survive.
+const teamStatisticSchema = z.object({ type: z.string(), value: z.custom<StatisticValue>(isStatisticValue) })
+export type TeamStatistic = z.infer<typeof teamStatisticSchema>
+
 export const matchDetailSchema = matchSchema.extend({
   leagueName: z.string(),
   leagueCountry: z.string(),
@@ -147,12 +161,18 @@ export const matchDetailSchema = matchSchema.extend({
   awayShots: count.nullable(),
   homeCorners: count.nullable(),
   awayCorners: count.nullable(),
+  homeStatistics: z.array(teamStatisticSchema).default([]),
+  awayStatistics: z.array(teamStatisticSchema).default([]),
 })
 export type MatchDetail = z.infer<typeof matchDetailSchema>
 
 export function knownMatchStatistics(match: MatchDetail) {
   return [match.homeShots, match.awayShots, match.homeCorners, match.awayCorners]
     .filter((value) => value !== null).length
+}
+
+export function needsMatchStatistics(match: MatchDetail) {
+  return knownMatchStatistics(match) < 4 || !match.homeStatistics.length || !match.awayStatistics.length
 }
 
 export const matchStatisticsSchema = z.object({

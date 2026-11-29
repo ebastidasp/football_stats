@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { ApiError } from '../services/api'
+import { ApiError } from '../services/http'
 import { useAuth } from './useAuth'
 
 export function useSignOutOnUnauthorized(...errors: unknown[]) {

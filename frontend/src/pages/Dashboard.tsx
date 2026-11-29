@@ -8,7 +8,7 @@ import { ClientPagedRows } from '../components/common/ClientPagedRows'
 import { SearchableSelect } from '../components/common/SearchableSelect'
 import { useAuth } from '../hooks/useAuth'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
-import { api } from '../services/api'
+import { footballService } from '../services/football.service'
 import type { OverviewRow } from '../schemas/football'
 
 const statsColumns: Column<OverviewRow>[] = [
@@ -19,7 +19,7 @@ const statsColumns: Column<OverviewRow>[] = [
 ]
 
 export default function Dashboard() {
-  const { user, token, sessionId } = useAuth()
+  const { user, sessionId } = useAuth()
   const [leagueId, setLeagueId] = useState('all')
   const { hash, key, search } = useLocation()
   const [params, setParams] = useSearchParams()
@@ -30,8 +30,8 @@ export default function Dashboard() {
 
   const catalog = useQuery({
     queryKey: ['private', sessionId, 'football', 'league-catalog'],
-    queryFn: ({ signal }) => api.football.leagueCatalog({ token: token!, signal }),
-    enabled: !!token,
+    queryFn: ({ signal }) => footballService.leagueCatalog({ sessionId, signal }),
+    enabled: !!sessionId,
     retry: false,
   })
   const years = [...new Set(catalog.data?.map((row) => row.season))].sort((a, b) => b - a)
@@ -39,8 +39,8 @@ export default function Dashboard() {
   const season = years.find((year) => String(year) === requested) ?? years[0]
   const { data, isPending, error, refetch } = useQuery({
     queryKey: ['private', sessionId, 'football', 'overview', season],
-    queryFn: ({ signal }) => api.football.overview({ token: token!, signal }, { season }),
-    enabled: !!token && season !== undefined,
+    queryFn: ({ signal }) => footballService.overview({ sessionId, signal }, { season }),
+    enabled: !!sessionId && season !== undefined,
     retry: false,
   })
   useSignOutOnUnauthorized(catalog.error, error)

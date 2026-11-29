@@ -9,32 +9,33 @@ import { useAuth } from '../hooks/useAuth'
 import { keepPageMetadata, useServerPagination } from '../hooks/useServerPagination'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
 import type { User } from '../schemas/auth'
-import { api, ApiError, errorMessage, isRequestCancelled } from '../services/api'
+import { adminService } from '../services/admin.service'
+import { ApiError, errorMessage, isRequestCancelled } from '../services/http'
 
 export default function AdminUsers() {
-  const { token, sessionId, signOut } = useAuth()
+  const { sessionId, signOut } = useAuth()
   const client = useQueryClient()
   const pagination = useServerPagination()
   const message = useToast()
   const active = useRef<AbortController | null>(null)
-  useLayoutEffect(() => () => active.current?.abort(), [sessionId, token])
+  useLayoutEffect(() => () => active.current?.abort(), [sessionId])
   const usersKey = ['private', sessionId, 'admin-users']
   const queryKey = [...usersKey, pagination.size, pagination.offset]
   const users = useQuery({
     queryKey,
     placeholderData: keepPageMetadata(queryKey),
-    queryFn: ({ signal }) => api.admin.users({ token: token!, signal }, { limit: pagination.size, offset: pagination.offset }),
+    queryFn: ({ signal }) => adminService.users({ sessionId, signal }, { limit: pagination.size, offset: pagination.offset }),
     retry: false,
   })
   const access = useMutation({
     mutationFn: ({ id, enabled, signal }: { id: string; enabled: boolean; signal: AbortSignal }) =>
-      api.admin.setImportAccess({ token: token!, signal }, id, enabled),
+      adminService.setImportAccess({ sessionId, signal }, id, enabled),
     networkMode: 'always',
   })
   useSignOutOnUnauthorized(users.error)
 
   async function changeAccess(row: User) {
-    if (!token || active.current) return
+    if (!sessionId || active.current) return
     const controller = new AbortController()
     active.current = controller
     try {

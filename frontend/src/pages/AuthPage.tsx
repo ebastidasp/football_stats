@@ -10,7 +10,7 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { useMockApi } from '../config/env'
-import { errorMessage, isRequestCancelled } from '../services/api'
+import { errorMessage, isRequestCancelled } from '../services/http'
 import { Notice } from '../components/common/Notice'
 import { useToast } from '../hooks/useToast'
 

@@ -1,8 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { Op } from 'sequelize'
+import { col, fn, Op, where } from 'sequelize'
 import { z } from 'zod'
 import { lockFootballWrites, type Database } from '../database.js'
 import { HttpError } from '../http-error.js'
+import type { StatisticValue, TeamStatistic } from '../models/football.js'
 import type { ApiFootballClient } from './api-football.client.js'
 import { providerId } from './api-football.schemas.js'
 import { finishedMatchStatuses } from './elo.service.js'
@@ -21,6 +22,11 @@ const onDemand = new Set<Promise<unknown>>()
 
 type ReadMatch = FootballService['matchDetails']
 type MatchDetail = Awaited<ReturnType<ReadMatch>>
+type FixtureIdentity = Pick<MatchDetail, 'id' | 'leagueId' | 'season' | 'homeTeamId' | 'awayTeamId'>
+const batches = [
+  ['home_statistics', 'homeTeamId', 'homeStatistics'],
+  ['away_statistics', 'awayTeamId', 'awayStatistics'],
+] as const
 const fields = [
   ['homeShots', 'home_shots', 'homeTeamId', 'Total Shots'],
   ['awayShots', 'away_shots', 'awayTeamId', 'Total Shots'],
@@ -31,29 +37,46 @@ type Column = typeof fields[number][1]
 const metricSchema = z.enum(['Total Shots', 'Corner Kicks'])
 type Metric = z.infer<typeof metricSchema>
 const count = z.number().int().min(0).max(2_147_483_647).nullable()
+
+// PostgreSQL JSONB cannot represent NUL or unpaired surrogates. Validate without
+// transforming nested JSON objects or treating arbitrary labels as object keys.
+const jsonbText = (value: string) => !/[\u0000\uD800-\uDFFF]/u.test(value)
+function jsonbValue(value: unknown): value is StatisticValue {
+  if (value === null || typeof value === 'boolean') return true
+  if (typeof value === 'string') return jsonbText(value)
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (Array.isArray(value)) return value.every(jsonbValue)
+  return typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
+    && Object.entries(value).every(([key, item]) => jsonbText(key) && jsonbValue(item))
+}
 const statisticsBatch = z.array(z.object({
   team: z.object({ id: providerId }),
-  statistics: z.array(z.object({ type: z.string(), value: z.unknown() })),
+  statistics: z.array(z.object({
+    type: z.string().refine((type) => type.trim().length > 0 && jsonbText(type)),
+    value: z.custom<StatisticValue>(jsonbValue),
+  })),
 }))
 
 const resultFor = (match: MatchDetail) => ({
   match, outcome: fields.every(([field]) => match[field] !== null) ? 'complete' as const : 'unavailable' as const,
 })
+const needsStatistics = (match: MatchDetail) => resultFor(match).outcome !== 'complete'
+  || batches.some(([, , field]) => !match[field].length)
 
 function requireFinished(match: MatchDetail) {
   if (!finishedMatchStatuses.includes(match.status)) throw new HttpError(409, 'Match is not a completed fixture.')
 }
 
-const sameFixture = (first: MatchDetail, second: MatchDetail) => first.id === second.id
+const sameFixture = (first: FixtureIdentity, second: FixtureIdentity) => first.id === second.id
   && first.leagueId === second.leagueId && first.season === second.season
   && first.homeTeamId === second.homeTeamId && first.awayTeamId === second.awayTeamId
 const fixtureChanged = () => new HttpError(409, 'The saved fixture changed. Reload match details and try again.')
 
 async function fetchStatistics(api: ApiFootballClient, match: MatchDetail, timeoutMs: number) {
   const rows = statisticsBatch.parse(await api('fixtures/statistics', { fixture: String(match.id) }, timeoutMs))
-  const countsByTeam = new Map<number, Map<Metric, number | null>>()
+  const teams = new Map<number, { counts: Map<Metric, number | null>; statistics: TeamStatistic[] }>()
   for (const { team: { id }, statistics } of rows) {
-    if ((id !== match.homeTeamId && id !== match.awayTeamId) || countsByTeam.has(id)) {
+    if ((id !== match.homeTeamId && id !== match.awayTeamId) || teams.has(id)) {
       throw new Error('API-Football returned unexpected statistics teams.')
     }
     const counts = new Map<Metric, number | null>()
@@ -63,31 +86,52 @@ async function fetchStatistics(api: ApiFootballClient, match: MatchDetail, timeo
       if (counts.has(metric.data)) throw new Error('API-Football returned duplicate statistics metrics.')
       counts.set(metric.data, count.parse(value))
     }
-    countsByTeam.set(id, counts)
+    teams.set(id, { counts, statistics })
   }
-  return countsByTeam
+  return teams
+}
+
+// Match repeated labels by occurrence within a team. Keep unmentioned occurrences
+// and known values; a new non-null observation can replace an earlier value.
+function mergeStatistics(saved: TeamStatistic[], incoming: TeamStatistic[]) {
+  const merged = [...saved]
+  const positions = new Map<string, number[]>()
+  merged.forEach(({ type }, index) => {
+    if (!positions.has(type)) positions.set(type, [])
+    positions.get(type)!.push(index)
+  })
+  const occurrences = new Map<string, number>()
+  for (const entry of incoming) {
+    const occurrence = occurrences.get(entry.type) ?? 0
+    occurrences.set(entry.type, occurrence + 1)
+    const index = positions.get(entry.type)?.[occurrence]
+    if (index === undefined) merged.push(entry)
+    else if (entry.value !== null) merged[index] = entry
+  }
+  return merged
 }
 
 export function createFootballStatisticsService(db: Database, readMatch: ReadMatch, api?: ApiFootballClient, importBusy = () => false) {
-  const cooldowns = new Map<number, { expiresAt: number; failed: boolean }>()
+  const cooldowns = new Map<number, { match: FixtureIdentity; expiresAt: number; failed: boolean }>()
   let active: { match: MatchDetail; result: Promise<ReturnType<typeof resultFor>> } | undefined
 
-  function coolDown(id: number, failed: boolean) {
+  function coolDown({ id, leagueId, season, homeTeamId, awayTeamId }: FixtureIdentity, failed: boolean) {
     cooldowns.delete(id)
     if (cooldowns.size >= cooldownLimit) cooldowns.delete(cooldowns.keys().next().value!)
-    cooldowns.set(id, { failed, expiresAt: Date.now() + (failed ? failureCooldownMs : unavailableCooldownMs) })
+    cooldowns.set(id, { match: { id, leagueId, season, homeTeamId, awayTeamId }, failed,
+      expiresAt: Date.now() + (failed ? failureCooldownMs : unavailableCooldownMs) })
   }
 
   async function enrich(provider: ApiFootballClient, match: MatchDetail, timeoutMs = statisticsTimeoutMs) {
-    let counts: Awaited<ReturnType<typeof fetchStatistics>>
+    let teams: Awaited<ReturnType<typeof fetchStatistics>>
     try {
-      counts = await fetchStatistics(provider, match, timeoutMs)
+      teams = await fetchStatistics(provider, match, timeoutMs)
     } catch {
-      coolDown(match.id, true)
+      coolDown(match, true)
       throw new HttpError(502, 'Football match statistics could not be retrieved from the provider.')
     }
 
-    coolDown(match.id, false)
+    coolDown(match, false)
     // Do not hold a database connection or the football write lock during the provider request.
     return db.sequelize.transaction(async (transaction) => {
       await lockFootballWrites(db, transaction)
@@ -95,10 +139,14 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
       if (!sameFixture(match, current)) throw fixtureChanged()
       requireFinished(current)
 
-      const patch: Partial<Record<Column, number>> = {}
+      const patch: Partial<Record<Column, number> & Record<typeof batches[number][0], TeamStatistic[]>> = {}
       for (const [field, column, team, metric] of fields) {
-        const value = counts.get(current[team])?.get(metric)
+        const value = teams.get(current[team])?.counts.get(metric)
         if (current[field] === null && value != null) patch[column] = value
+      }
+      for (const [column, team, field] of batches) {
+        const incoming = teams.get(current[team])?.statistics
+        if (incoming?.length) patch[column] = mergeStatistics(current[field], incoming)
       }
       if (!Object.keys(patch).length) return resultFor(current)
       await db.models.Match.update(patch, { where: { id: match.id }, transaction })
@@ -111,7 +159,7 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
     const match = await readMatch(id)
     requireFinished(match)
     const saved = resultFor(match)
-    if (saved.outcome === 'complete') return saved
+    if (!needsStatistics(match) || (!api && saved.outcome === 'complete')) return saved
     if (!api) throw new HttpError(503, 'Football match statistics are disabled. Ask the administrator to configure the football data provider.')
 
     if (active?.match.id === id) {
@@ -119,7 +167,7 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
       return active.result
     }
     const cooldown = cooldowns.get(id)
-    if (cooldown && cooldown.expiresAt > Date.now()) {
+    if (cooldown && sameFixture(cooldown.match, match) && cooldown.expiresAt > Date.now()) {
       if (cooldown.failed) throw new HttpError(503, 'The football statistics provider recently failed. Try again later.')
       return saved
     }
@@ -145,7 +193,9 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
       const candidates = await db.models.Match.findAll({
         attributes: ['id'], order: [['id', 'ASC']],
         where: { league_id: leagueId, season, status: finishedMatchStatuses,
-          [Op.or]: fields.map(([, column]) => ({ [column]: null })) },
+          [Op.or]: [...fields.map(([, column]) => ({ [column]: null })), ...batches.flatMap(([column]) => [
+            { [column]: { [Op.is]: null } }, where(fn('jsonb_array_length', col(column)), 0),
+          ])] },
       })
       summary.candidates = candidates.length
       let nextStart = 0
@@ -159,7 +209,7 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
         try {
           const match = await readMatch(candidate.get().id)
           if (match.leagueId !== leagueId || match.season !== season || !finishedMatchStatuses.includes(match.status)
-            || resultFor(match).outcome === 'complete') {
+            || !needsStatistics(match)) {
             summary.skipped++
             continue
           }

@@ -3,7 +3,6 @@ import type { User } from '../schemas/auth'
 
 type Auth = {
   user: User | undefined
-  token: string | null
   sessionId: string | undefined
   checking: boolean
   sessionError: boolean

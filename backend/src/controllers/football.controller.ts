@@ -60,7 +60,13 @@ export function createFootballController(service: FootballService, importer: Foo
       throw new HttpError(400, 'Match statistics do not accept a request body or query parameters.')
     }
     const result = await statistics(parsed.data, res.locals.user.canImportFootball)
-    res.json({ ...result, message: result.outcome === 'complete' ? 'Match statistics are complete.' : 'Some match statistics are unavailable.' })
+    const { homeStatistics, awayStatistics } = result.match
+    const message = result.outcome === 'complete' && homeStatistics.length && awayStatistics.length
+      ? 'Match statistics are complete.'
+      : result.outcome === 'complete' && !homeStatistics.length && !awayStatistics.length
+        ? 'Shots and corners are saved, but no team statistics are available.'
+        : 'Some match statistics are unavailable.'
+    res.json({ ...result, message })
   }
   const importOptions: RequestHandler = (_req, res) => {
     res.json({ ...importer.options(res.locals.user.canImportFootball), message: 'Football import options loaded.' })

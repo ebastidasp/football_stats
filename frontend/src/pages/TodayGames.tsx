@@ -7,7 +7,8 @@ import { useAuth } from '../hooks/useAuth'
 import { MatchTable } from '../components/MatchTable'
 import { ClientPagedRows } from '../components/common/ClientPagedRows'
 import { collectPages } from '../utils/collectPages'
-import { api, ApiError } from '../services/api'
+import { footballService } from '../services/football.service'
+import { ApiError } from '../services/http'
 import { useMockApi } from '../config/env'
 
 function localMidnight() {
@@ -20,7 +21,7 @@ function nextMidnight(start: number) {
 }
 
 export default function TodayGames() {
-  const { token, sessionId, signOut } = useAuth()
+  const { sessionId, signOut } = useAuth()
   const [day, setDay] = useState(localMidnight)
   const end = nextMidnight(day)
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(day)
@@ -37,10 +38,10 @@ export default function TodayGames() {
     queryFn: async ({ signal }) => {
       const from = new Date(day).toISOString()
       const to = new Date(end).toISOString()
-      const rows = await collectPages((page) => api.football.matches({ token: token!, signal }, { ...page, from, to }))
+      const rows = await collectPages((page) => footballService.matches({ sessionId, signal }, { ...page, from, to }))
       return rows.sort((a, b) => Date.parse(a.kickoffAt) - Date.parse(b.kickoffAt) || a.id - b.id)
     },
-    enabled: !!token,
+    enabled: !!sessionId,
     retry: false,
   })
 

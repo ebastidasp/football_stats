@@ -8,8 +8,10 @@ import { Brand } from '../components/Brand'
 import { DashboardLayout } from '../components/DashboardLayout'
 import { About } from '../pages/About'
 import { Home } from '../pages/Home'
+import { NotFound } from '../pages/NotFound'
 import ThemeToggle from '../components/common/ThemeToggle'
 import { Notice } from '../components/common/Notice'
+import { ProtectedRoute } from './ProtectedRoute'
 
 const AuthPage = lazy(() => import('../pages/AuthPage'))
 const Dashboard = lazy(() => import('../pages/Dashboard'))
@@ -22,9 +24,8 @@ const TeamProfiles = lazy(() => import('../pages/TeamProfiles'))
 const Predictions = lazy(() => import('../pages/Predictions'))
 const dashboardPaths = new Set(['/dashboard', '/dashboard/downloads', '/dashboard/today', '/dashboard/teams', '/dashboard/predictions', '/dashboard/admin/users'])
 
-function SessionGate({ guest = false }: { guest?: boolean }) {
-  const { user, checking, sessionError, retrySession, signOut, sessionId } = useAuth()
-  const location = useLocation()
+function SessionBoundary() {
+  const { checking, sessionError, retrySession, signOut } = useAuth()
   if (checking) return <div className="status" role="status"><CircularProgress size={20} aria-hidden="true" /> Checking your session…</div>
   if (sessionError) return (
     <div className="status">
@@ -33,24 +34,20 @@ function SessionGate({ guest = false }: { guest?: boolean }) {
       <Button onClick={signOut}>Clear session</Button>
     </div>
   )
-  if (guest && user) {
+  return <Outlet />
+}
+
+function GuestRoute() {
+  const { user } = useAuth()
+  const location = useLocation()
+  if (user) {
     const from = location.state?.from
     const next = typeof from?.pathname === 'string' && (dashboardPaths.has(from.pathname) || /^\/dashboard\/(?:leagues\/[0-9]+|matches\/[^/]+)\/?$/.test(from.pathname))
       ? { pathname: from.pathname, search: typeof from.search === 'string' ? from.search : '', hash: typeof from.hash === 'string' ? from.hash : '' }
       : '/dashboard'
     return <Navigate to={next} replace />
   }
-  if (!guest && !user) return <Navigate to="/login" replace state={{ from: location }} />
-  return <Outlet key={guest ? undefined : sessionId} />
-}
-
-function AdminGate() {
-  const { user } = useAuth()
-  return user?.role === 'admin' ? <Outlet /> : <>
-    <h1>Access denied</h1>
-    <Notice severity="error" title="Only administrators can manage user access." />
-    <NavLink to="/dashboard">Back to Overview</NavLink>
-  </>
+  return <Outlet />
 }
 
 function PublicLayout() {
@@ -81,16 +78,16 @@ export function AppRoutes() {
   return (
     <Suspense fallback={<div className="status" role="status"><CircularProgress size={20} aria-hidden="true" /> Loading page…</div>}>
       <Routes>
-        <Route element={<SessionGate guest />}>
-          <Route element={<PublicLayout />}>
-            <Route index element={<Home />} />
-            <Route path="about" element={<About />} />
-            <Route path="login" element={<AuthPage key="login" mode="login" />} />
-            <Route path="signup" element={<AuthPage key="signup" mode="signup" />} />
+        <Route element={<SessionBoundary />}>
+          <Route element={<GuestRoute />}>
+            <Route element={<PublicLayout />}>
+              <Route index element={<Home />} />
+              <Route path="about" element={<About />} />
+              <Route path="login" element={<AuthPage key="login" mode="login" />} />
+              <Route path="signup" element={<AuthPage key="signup" mode="signup" />} />
+            </Route>
           </Route>
-        </Route>
-        <Route element={<SessionGate />}>
-          <Route path="dashboard" element={<DashboardLayout />}>
+          <Route path="dashboard" element={<ProtectedRoute element={<DashboardLayout />} />}>
             <Route index element={<Dashboard />} />
             <Route path="downloads" element={<Downloads />} />
             <Route path="today" element={<TodayGames />} />
@@ -98,12 +95,10 @@ export function AppRoutes() {
             <Route path="matches/:matchId" element={<MatchDetails />} />
             <Route path="teams" element={<TeamProfiles />} />
             <Route path="predictions" element={<Predictions />} />
-            <Route element={<AdminGate />}>
-              <Route path="admin/users" element={<AdminUsers />} />
-            </Route>
+            <Route path="admin/users" element={<ProtectedRoute element={<AdminUsers />} roles={['admin']} />} />
           </Route>
         </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>
   )

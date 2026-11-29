@@ -9,7 +9,7 @@ import { TeamLogo } from '../components/TeamLogo'
 import { teamHistoryLimit } from '../constants/teamHistory'
 import { useAuth } from '../hooks/useAuth'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
-import { api } from '../services/api'
+import { footballService } from '../services/football.service'
 import { collectPages } from '../utils/collectPages'
 import { parsePositiveId } from '../utils/parsePositiveId'
 
@@ -18,19 +18,19 @@ const average = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const formatAverage = (value: number | null) => value === null ? '—' : average.format(value)
 
 export default function TeamProfiles() {
-  const { token, sessionId } = useAuth()
+  const { sessionId } = useAuth()
   const [params, setParams] = useSearchParams()
   const requested = params.get('teamId')
   const teamId = parsePositiveId(requested)
   const requestedCountry = params.get('country')?.trim() ?? ''
   const teams = useQuery({
     queryKey: ['private', sessionId, 'football', 'team-options'],
-    queryFn: ({ signal }) => collectPages((page) => api.football.teams({ token: token!, signal }, page)),
+    queryFn: ({ signal }) => collectPages((page) => footballService.teams({ sessionId, signal }, page)),
     retry: false,
   })
   const profile = useQuery({
     queryKey: ['private', sessionId, 'football', 'team-profile', teamId],
-    queryFn: ({ signal }) => api.football.teamProfile({ token: token!, signal }, teamId!),
+    queryFn: ({ signal }) => footballService.teamProfile({ sessionId, signal }, teamId!),
     enabled: !!teamId,
     retry: false,
   })

@@ -9,7 +9,8 @@ import { TeamLogo } from '../components/TeamLogo'
 import { useAuth } from '../hooks/useAuth'
 import { useSignOutOnUnauthorized } from '../hooks/useSignOutOnUnauthorized'
 import type { PredictionInput, PredictionResponse } from '../schemas/football'
-import { api, ApiError, errorMessage, isRequestCancelled } from '../services/api'
+import { footballService } from '../services/football.service'
+import { ApiError, errorMessage, isRequestCancelled } from '../services/http'
 import { collectPages } from '../utils/collectPages'
 import { localKickoff } from '../utils/matchPresentation'
 
@@ -56,16 +57,16 @@ function PredictionError({ error }: { error: Error }) {
 }
 
 function PredictionForm() {
-  const { token, sessionId, signOut } = useAuth()
+  const { sessionId, signOut } = useAuth()
   const message = useToast()
   const [teamA, setTeamA] = useState<number>()
   const [teamB, setTeamB] = useState<number>()
   const active = useRef<AbortController | null>(null)
-  useLayoutEffect(() => () => active.current?.abort(), [token])
+  useLayoutEffect(() => () => active.current?.abort(), [sessionId])
 
   const teams = useQuery({
     queryKey: ['private', sessionId, 'football', 'team-options'],
-    queryFn: ({ signal }) => collectPages((page) => api.football.teams({ token: token!, signal }, page)),
+    queryFn: ({ signal }) => collectPages((page) => footballService.teams({ sessionId, signal }, page)),
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -73,7 +74,7 @@ function PredictionForm() {
   // This GET is an action, not a read to refresh on invalidation or reconnect.
   const result = useMutation({
     mutationFn: ({ input, signal }: { input: PredictionInput; signal: AbortSignal }) =>
-      api.football.predictions({ token: token!, signal }, input),
+      footballService.predictions({ sessionId, signal }, input),
     retry: false,
     networkMode: 'always',
     gcTime: 0,
@@ -88,7 +89,7 @@ function PredictionForm() {
     && teamA !== teamB && !loading
 
   async function submitPrediction() {
-    if (!canSubmit || !token || active.current || teamA === undefined || teamB === undefined) return
+    if (!canSubmit || !sessionId || active.current || teamA === undefined || teamB === undefined) return
     const controller = new AbortController()
     active.current = controller
     try {
