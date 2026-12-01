@@ -24,6 +24,24 @@ export type SessionOptions = { sessionId: string | undefined; signal?: AbortSign
 type Authorization = { sessionId: string | undefined } | { candidateToken: string } | { anonymous: true }
 type RequestOptions = Authorization & { signal?: AbortSignal; query?: Record<string, string | number | boolean | undefined> }
 
+const REQUEST_LIMIT = 5
+const REQUEST_WINDOW_MS = 5_000
+const requestWindows = new Map<string, { count: number; expiresAt: number }>()
+
+function reserveRequest(path: string) {
+  const now = performance.now()
+  // Windows have the same duration, so insertion order is also expiry order.
+  for (const [key, window] of requestWindows) {
+    if (window.expiresAt > now) break
+    requestWindows.delete(key)
+  }
+
+  const window = requestWindows.get(path)
+  if (!window) requestWindows.set(path, { count: 1, expiresAt: now + REQUEST_WINDOW_MS })
+  else if (window.count < REQUEST_LIMIT) window.count++
+  else throw new ApiError(429, 'Too many requests. Wait a few seconds and try again.')
+}
+
 function accessToken({ sessionId, signal }: SessionOptions) {
   signal?.throwIfAborted()
   return tokenService.requireAccessToken(sessionId)
@@ -48,7 +66,7 @@ async function fetchResponse(method: 'GET' | 'POST', path: string, options: Requ
     if (value !== undefined) params.set(key, String(value))
   }
   const search = params.toString()
-  const response = await fetch(`${apiBase}${path}${search ? `?${search}` : ''}`, {
+  const init: RequestInit = {
     method,
     headers: {
       Accept: accept,
@@ -58,7 +76,10 @@ async function fetchResponse(method: 'GET' | 'POST', path: string, options: Requ
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
     cache: 'no-store',
-  }).finally(() => checkRequest(options))
+  }
+  reserveRequest(path)
+  const response = await fetch(`${apiBase}${path}${search ? `?${search}` : ''}`, init)
+    .finally(() => checkRequest(options))
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null)
     checkRequest(options)

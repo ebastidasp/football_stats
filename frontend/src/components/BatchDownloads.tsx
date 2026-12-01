@@ -32,7 +32,7 @@ const describePair = ({ league, season }: Pair) => `${league.name} — ${league.
 
 function stopReason(cause: unknown, source: Source) {
   const status = cause instanceof ApiError ? cause.status : undefined
-  if (status === 429) return 'Stopped because the service is rate limited. Check quota before starting another batch.'
+  if (status === 429) return 'Stopped because too many requests were made. Wait before starting another batch.'
   if (status === 503) return 'Stopped because the service is unavailable or busy.'
   if (source !== 'provider') return undefined
   if (status === 403) return 'Stopped because live import access was denied. Saved exports are still available.'

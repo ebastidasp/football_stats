@@ -1,4 +1,4 @@
-import { createApp } from './app.js'
+import { API_PREFIX, createApp } from './app.js'
 import { databaseConfig, serverConfig } from './config.js'
 import { assertDatabaseReady, createDatabase, databaseError } from './database.js'
 import { createApiFootballClient } from './services/api-football.client.js'
@@ -11,7 +11,7 @@ async function main() {
     await assertDatabaseReady(db)
     const app = await createApp(db, { secret: config.secret, origin: config.origin,
       footballImport: { api: apiKey ? createApiFootballClient(apiKey) : undefined } })
-    const server = app.listen(config.port, () => console.log(`API listening on port ${config.port}`))
+    const server = app.listen(config.port, () => console.log(`API listening on port ${config.port} at ${API_PREFIX}`))
     server.once('error', async (error: NodeJS.ErrnoException) => {
       console.error('HTTP server error:', error.code ?? error.name)
       await db.close()

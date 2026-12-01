@@ -12,7 +12,7 @@ async function fillLogin(page: Page, password = 'football-stats-demo', role: 'us
 }
 
 const fillAdminLogin = (page: Page) => fillLogin(page, 'football-stats-demo', 'admin')
-const demoAccessPath = '/api/admin/users/6d4ab441-3b7c-4a9a-8e14-000000000002/import-access'
+const demoAccessPath = '/api/v1/admin/users/6d4ab441-3b7c-4a9a-8e14-000000000002/import-access'
 
 test('unknown routes stay at the requested URL and offer keyboard recovery to Home', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -46,7 +46,7 @@ test('unknown dashboard routes stay visible while verifying a restored session a
   await page.addInitScript(() => {
     const originalFetch = window.fetch.bind(window)
     window.fetch = async (input, init) => {
-      if (new URL(String(input), location.href).pathname === '/api/auth/me') {
+      if (new URL(String(input), location.href).pathname === '/api/v1/auth/me') {
         await new Promise<void>((resolve) => {
           window.addEventListener('verify-session', () => resolve(), { once: true })
           document.documentElement.dataset.profilePending = 'true'
@@ -82,7 +82,7 @@ test('unknown dashboard routes do not require a successful session check', async
   await page.addInitScript(() => {
     const originalFetch = window.fetch.bind(window)
     window.fetch = async (input, init) => {
-      if (new URL(String(input), location.href).pathname === '/api/auth/me') {
+      if (new URL(String(input), location.href).pathname === '/api/v1/auth/me') {
         document.documentElement.dataset.profileFailed = 'true'
         return Response.json({ message: 'Service unavailable.' }, { status: 503 })
       }
@@ -101,9 +101,9 @@ function trackExports(page: Page) {
   const requests: unknown[] = []
   page.on('request', (request) => {
     const { pathname } = new URL(request.url())
-    if (pathname === '/api/football/download') {
+    if (pathname === '/api/v1/football/download') {
       requests.push({ method: request.method(), body: request.postDataJSON(), authorization: request.headers().authorization })
-    } else if (/^\/api\/football\/(import|teams|matches)$/.test(pathname)) {
+    } else if (/^\/api\/v1\/football\/(import|teams|matches)$/.test(pathname)) {
       requests.push(`${request.method()} ${pathname}`)
     }
   })
@@ -122,7 +122,7 @@ async function chooseBatchRange(page: Page, start: string, end: string) {
 
 async function replaceDemoSession(page: Page, role: 'user' | 'admin', release: string) {
   return page.evaluate(async ({ role, release }) => {
-    const response = await fetch('/api/auth/login', {
+    const response = await fetch('/api/v1/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: role === 'admin' ? 'demo-admin@football-stats.test' : 'demo@football-stats.test', password: 'football-stats-demo' }),
     })
@@ -153,13 +153,13 @@ test('shares the country filter between modes and prunes out-of-scope selections
     window.fetch = async (input, init) => {
       const response = await fetchOriginal(input, init)
       const { pathname } = new URL(String(input), location.href)
-      if (response.ok && pathname === '/api/football/import-options') {
+      if (response.ok && pathname === '/api/v1/football/import-options') {
         const options = await response.json()
         options.leagues = options.leagues.filter(({ id }: { id: number }) => id !== 987)
         options.leagues.push({ id: 1, name: 'World Cup', country: 'World' })
         return Response.json(options)
       }
-      if (response.ok && pathname === '/api/football/leagues') {
+      if (response.ok && pathname === '/api/v1/football/leagues') {
         const catalog = await response.json()
         for (const row of catalog.rows) if (row.id === 987) row.country = 'Wales'
         return Response.json(catalog)
@@ -230,12 +230,13 @@ test('shares the country filter between modes and prunes out-of-scope selections
 })
 
 test('batch All leagues uses the country scope rather than the search for saved and live POSTs', async ({ page }) => {
+  await page.clock.install()
   await page.addInitScript(() => {
     sessionStorage.setItem('football-stats.mock-custom', 'true')
     const fetchOriginal = window.fetch.bind(window)
     window.fetch = async (input, init) => {
       const response = await fetchOriginal(input, init)
-      if (!response.ok || !String(input).endsWith('/api/football/import-options')) return response
+      if (!response.ok || !String(input).endsWith('/api/v1/football/import-options')) return response
       const options = await response.json()
       // Keep Local League in the saved catalog, but not in the provider list.
       options.leagues = options.leagues.filter(({ id }: { id: number }) => id !== 987)
@@ -281,6 +282,7 @@ test('batch All leagues uses the country scope rather than the search for saved 
   expect(calls).toHaveLength(saved.length)
   expect(calls).toEqual(expect.arrayContaining(saved))
 
+  await page.clock.fastForward(5_000)
   await page.getByRole('button', { name: 'Start live imports (5 pairs)' }).click()
   await expect(page.getByText('5 ready, 0 failed, 0 cancelled, 0 skipped (of 5).')).toBeVisible()
   expect(calls.slice(saved.length)).toEqual([2019, 2020, 2021, 2022, 2023].map((season) =>
@@ -326,7 +328,7 @@ test('saved batch exports only saved pairs in the inclusive range for a subset o
   const calls = trackExports(page)
   const responses: Response[] = []
   const downloads: string[] = []
-  page.on('response', (response) => { if (response.url().endsWith('/api/football/download')) responses.push(response) })
+  page.on('response', (response) => { if (response.url().endsWith('/api/v1/football/download')) responses.push(response) })
   page.on('download', (file) => downloads.push(file.suggestedFilename()))
   const expected = (leagueId: number, season: number) => downloadPost({ leagueId, season, dataset: 'teams', source: 'saved' })
   const prepare = page.getByRole('button', { name: 'Prepare saved ZIP' })
@@ -356,11 +358,12 @@ test('saved batch exports only saved pairs in the inclusive range for a subset o
 })
 
 test('live all-leagues batch runs sequentially in explicit chunks and preserves files after a provider failure', async ({ page }) => {
+  await page.clock.install()
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch.bind(window)
     let started = 0
     window.fetch = async (input, init) => {
-      if (!String(input).endsWith('/api/football/download')) return fetchOriginal(input, init)
+      if (!String(input).endsWith('/api/v1/football/download')) return fetchOriginal(input, init)
       const index = ++started
       document.documentElement.dataset.liveStarted = String(index)
       if (index === 1) await new Promise<void>((resolve) => window.addEventListener('release-first-live', () => resolve(), { once: true }))
@@ -369,6 +372,10 @@ test('live all-leagues batch runs sequentially in explicit chunks and preserves 
       const headers = new Headers(response.headers)
       headers.set('Content-Disposition', 'attachment; filename="same-league-2023-matches.csv"')
       headers.set('X-Result-Message', `Provider CSV ${index} is ready.`)
+      if (index === 5) {
+        document.documentElement.dataset.liveWindowReady = 'true'
+        await new Promise<void>((resolve) => window.addEventListener('release-fifth-live', () => resolve(), { once: true }))
+      }
       return new Response(response.body, { status: response.status, headers })
     }
   })
@@ -386,12 +393,17 @@ test('live all-leagues batch runs sequentially in explicit chunks and preserves 
   await expect(page.locator('html')).toHaveAttribute('data-live-started', '1')
   expect(calls).toHaveLength(0)
   await page.evaluate(() => window.dispatchEvent(new Event('release-first-live')))
+  // Simulate slower provider responses so this test reaches the live chunk boundary.
+  await expect(page.locator('html')).toHaveAttribute('data-live-window-ready', 'true')
+  await page.clock.fastForward(5_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('release-fifth-live')))
 
   await expect(page.getByText(/10 ready, 0 failed, 0 cancelled, 4 not yet requested.*Paused/)).toBeVisible()
   await expect(page.getByTestId('toast-success').filter({ hasText: /^Provider CSV / })).toHaveText(['Provider CSV 1 is ready.'])
   await expect(page.getByRole('combobox', { name: 'Country', exact: true })).toBeDisabled()
   expect(calls).toHaveLength(10)
   await expect(page.locator('html')).toHaveAttribute('data-live-started', '10')
+  await page.clock.fastForward(5_000)
   await page.getByRole('button', { name: 'Continue live imports (4 pairs)' }).click()
   await expect(page.getByText('10 ready, 1 failed, 0 cancelled, 3 skipped (of 14).')).toBeVisible()
   await expect(page.getByText(/Stopped after a provider or network failure/)).toBeVisible()
@@ -413,7 +425,7 @@ test('batch session expiry reports only the 401 and stops before requesting the 
     const fetchOriginal = window.fetch.bind(window)
     let started = 0
     window.fetch = async (input, init) => {
-      if (!String(input).endsWith('/api/football/download')) return fetchOriginal(input, init)
+      if (!String(input).endsWith('/api/v1/football/download')) return fetchOriginal(input, init)
       document.documentElement.dataset.batchStarted = String(++started)
       if (started === 1) return Response.json({ message: 'This pair is unavailable.' }, { status: 404 })
       return Response.json({ message: 'Your export session has expired.' }, { status: 401 })
@@ -435,7 +447,7 @@ test('a running batch cannot continue after the stored account changes', async (
     const originalFetch = window.fetch.bind(window)
     let started = 0
     window.fetch = async (input, init) => {
-      if (!String(input).endsWith('/api/football/download')) return originalFetch(input, init)
+      if (!String(input).endsWith('/api/v1/football/download')) return originalFetch(input, init)
       document.documentElement.dataset.batchStarted = String(++started)
       if (started === 1) await new Promise<void>((resolve) => window.addEventListener('finish-old-export', () => resolve(), { once: true }))
       return new Response('fixture\n1\n', { headers: {
@@ -464,7 +476,7 @@ test('cancelling a live batch aborts the current request and keeps completed CSV
     const fetchOriginal = window.fetch.bind(window)
     let started = 0
     window.fetch = async (input, init) => {
-      if (String(input).endsWith('/api/football/download') && ++started === 2) {
+      if (String(input).endsWith('/api/v1/football/download') && ++started === 2) {
         await new Promise<void>((_, reject) => init!.signal!.addEventListener('abort', () => {
           document.documentElement.dataset.liveAborted = 'yes'
           reject(init!.signal!.reason)
@@ -525,7 +537,7 @@ test('protected dashboard requires login, restores the session, and clears it on
   await expect(page).toHaveURL(/\/login$/)
   await expect(page.getByRole('heading', { name: 'Log in' })).toBeVisible()
   await expect(page.getByLabel('Confirm password', { exact: true })).toHaveCount(0)
-  expect(await page.evaluate(async () => (await fetch('/api/football/overview')).status)).toBe(401)
+  expect(await page.evaluate(async () => (await fetch('/api/v1/football/overview')).status)).toBe(401)
   await fillLogin(page, 'wrong-password')
   await expect(page.locator('.auth-card').getByRole('alert').filter({ hasText: 'Incorrect email or password.' })).toBeVisible()
   await expect(page.getByTestId('toast-error').getByText('Incorrect email or password.', { exact: true })).toHaveCount(1)
@@ -554,17 +566,33 @@ test('restores the profile in a fresh tab and syncs logout across tabs', async (
   expect(token).toBeTruthy()
 
   const freshTab = await context.newPage()
-  const profile = freshTab.waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/me')
+  const profile = freshTab.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/auth/me')
   await freshTab.goto('/dashboard')
   const response = await profile
   expect(response.status()).toBe(200)
   expect(response.request().headers().authorization).toBe(`Bearer ${token}`)
+  expect(await response.json()).toEqual({
+    id: '6d4ab441-3b7c-4a9a-8e14-000000000002', name: 'Demo Fan', email: 'demo@football-stats.test',
+    role: 'user', canImportFootball: false, message: expect.stringMatching(/\S/),
+  })
   await expect(freshTab.getByText(/Welcome, Demo Fan/)).toBeVisible()
 
   await freshTab.getByRole('button', { name: 'Log out' }).click()
   await expect(freshTab).toHaveURL(/\/login$/)
   await expect(page).toHaveURL(/\/login$/)
   expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
+})
+
+test('versioned profile rejects an invalid bearer and has no unversioned mock alias', async ({ page }) => {
+  await page.goto('/login')
+  await expect(page.getByRole('heading', { name: 'Log in' })).toBeVisible()
+  const result = await page.evaluate(async () => {
+    const headers = { Accept: 'application/json', Authorization: 'Bearer invalid' }
+    const profile = await fetch('/api/v1/auth/me', { headers })
+    const legacy = await fetch('/api/auth/me', { headers })
+    return { status: profile.status, body: await profile.json(), legacyStatus: legacy.status }
+  })
+  expect(result).toEqual({ status: 401, body: { message: expect.stringMatching(/\S/) }, legacyStatus: 404 })
 })
 
 test('a stale profile 401 does not clear a newer stored session', async ({ page }) => {
@@ -575,7 +603,7 @@ test('a stale profile 401 does not clear a newer stored session', async ({ page 
     const oldToken = localStorage.getItem('football-stats.access-token')
     const originalFetch = window.fetch.bind(window)
     window.fetch = async (input, init) => {
-      if (new URL(String(input), location.href).pathname === '/api/auth/me'
+      if (new URL(String(input), location.href).pathname === '/api/v1/auth/me'
         && new Headers(init?.headers).get('Authorization') === `Bearer ${oldToken}`) {
         await new Promise<void>((resolve) => {
           window.addEventListener('reject-old-profile', () => resolve(), { once: true })
@@ -600,7 +628,7 @@ test('catalog pagination discards an old account’s first page instead of fetch
     let firstBearer: string | null = null
     window.fetch = async (input, init) => {
       const url = new URL(String(input), location.href)
-      if (url.pathname !== '/api/football/leagues') return originalFetch(input, init)
+      if (url.pathname !== '/api/v1/football/leagues') return originalFetch(input, init)
       if (url.searchParams.get('offset') !== '0') {
         document.documentElement.dataset.catalogContinued = 'yes'
         return originalFetch(input, init)
@@ -756,7 +784,7 @@ test('sign-up requires exact password confirmation and grants dashboard access a
   await confirmation.fill(exactPassword)
   await expect(confirmation).not.toHaveAttribute('aria-invalid', 'true')
   const [response] = await Promise.all([
-    page.waitForResponse((response) => response.url().endsWith('/api/auth/signup') && response.request().method() === 'POST'),
+    page.waitForResponse((response) => response.url().endsWith('/api/v1/auth/signup') && response.request().method() === 'POST'),
     confirmation.press('Enter'),
   ])
   expect(response.status()).toBe(201)
@@ -781,7 +809,7 @@ test('mock signup API rejects invalid confirmation and preserves the response co
   await page.goto('/signup')
   await expect(page.getByRole('heading', { name: 'Create an account' })).toBeVisible()
   const signup = (body: Record<string, unknown>) => page.evaluate(async (body) => {
-    const response = await fetch('/api/auth/signup', {
+    const response = await fetch('/api/v1/auth/signup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -873,7 +901,7 @@ test('downloads and persists only the chosen pair, then refreshes it on the next
     let holdCatalog = false
     let downloads = 0
     window.fetch = async (input, init) => {
-      if (String(input).endsWith('/api/football/download')) {
+      if (String(input).endsWith('/api/v1/football/download')) {
         const attempt = ++downloads
         await new Promise<void>((resolve) => window.addEventListener('release-mock-download', () => resolve(), { once: true }))
         holdCatalog = true
@@ -882,7 +910,7 @@ test('downloads and persists only the chosen pair, then refreshes it on the next
         const headers = new Headers(response.headers)
         headers.set('X-Result-Message', 'Bundesliga data was refreshed.')
         return new Response(response.body, { status: response.status, headers })
-      } else if (holdCatalog && new URL(String(input), location.href).pathname === '/api/football/leagues') {
+      } else if (holdCatalog && new URL(String(input), location.href).pathname === '/api/v1/football/leagues') {
         await new Promise<void>((resolve) => window.addEventListener('release-mock-catalog', () => {
           holdCatalog = false
           resolve()
@@ -919,7 +947,7 @@ test('downloads and persists only the chosen pair, then refreshes it on the next
   const calls = trackExports(page)
   const expected = downloadPost({ leagueId: 78, season: 2023, dataset: 'matches', source: 'provider' })
   const download = page.getByRole('button', { name: 'Download CSV' })
-  const downloadedResponse = page.waitForResponse((response) => response.url().endsWith('/api/football/download'))
+  const downloadedResponse = page.waitForResponse((response) => response.url().endsWith('/api/v1/football/download'))
   const downloadEvent = page.waitForEvent('download')
   await download.press('Enter')
   await expect(page.getByText('Fetching and saving provider data…')).toBeVisible()
@@ -1004,7 +1032,7 @@ test('shows a failed provider download without a file, then downloads on retry',
     const fetchOriginal = window.fetch.bind(window)
     let failOnce = true
     window.fetch = async (input, init) => {
-      if (failOnce && String(input).endsWith('/api/football/download')) {
+      if (failOnce && String(input).endsWith('/api/v1/football/download')) {
         failOnce = false
         return Response.json({ message: 'The provider did not respond.' }, { status: 502 })
       }
@@ -1035,7 +1063,7 @@ for (const optionsStatus of [200, 503, 401]) {
       if (status === 200) return
       const fetchOriginal = window.fetch.bind(window)
       window.fetch = async (input, init) => {
-        if (!String(input).endsWith('/api/football/import-options')) return fetchOriginal(input, init)
+        if (!String(input).endsWith('/api/v1/football/import-options')) return fetchOriginal(input, init)
         document.documentElement.dataset.importOptionsStatus = String(status)
         return Response.json({ message: 'Import options unavailable.' }, { status })
       }
@@ -1072,7 +1100,7 @@ for (const optionsStatus of [200, 503, 401]) {
       const files: string[] = []
       page.on('download', (file) => files.push(file.suggestedFilename()))
       const [response] = await Promise.all([
-        page.waitForResponse((response) => response.url().endsWith('/api/football/download')),
+        page.waitForResponse((response) => response.url().endsWith('/api/v1/football/download')),
         download.click(),
       ])
       expect(response.status()).toBe(403)
@@ -1117,7 +1145,7 @@ for (const [state, detail] of [
     const files: string[] = []
     page.on('download', (file) => files.push(file.suggestedFilename()))
     const [response] = await Promise.all([
-      page.waitForResponse((response) => response.url().endsWith('/api/football/download')),
+      page.waitForResponse((response) => response.url().endsWith('/api/v1/football/download')),
       download.click(),
     ])
     expect(response.status()).toBe(503)
@@ -1159,7 +1187,7 @@ test('explains what to do when the catalog is empty and provider imports are una
   await page.addInitScript(() => {
     sessionStorage.setItem('football-stats.mock-empty', 'true')
     const fetchOriginal = window.fetch.bind(window)
-    window.fetch = (input, init) => String(input).endsWith('/api/football/import-options')
+    window.fetch = (input, init) => String(input).endsWith('/api/v1/football/import-options')
       ? Promise.resolve(Response.json({ canImport: false, leagues: [], seasons: [] }))
       : fetchOriginal(input, init)
   })
@@ -1171,11 +1199,12 @@ test('explains what to do when the catalog is empty and provider imports are una
 })
 
 test('rejects invalid attachments, saves the server filename and bytes, and signs out on download 401', async ({ page }) => {
+  await page.clock.install()
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch.bind(window)
     let downloadCount = 0
     window.fetch = async (input, init) => {
-      if (!String(input).endsWith('/api/football/download')) return fetchOriginal(input, init)
+      if (!String(input).endsWith('/api/v1/football/download')) return fetchOriginal(input, init)
       downloadCount++
       if (downloadCount === 1) return Response.json({ message: 'Not a CSV' })
       if (downloadCount === 4) return new Response('<html>Service error</html>', { status: 502, headers: { 'X-Result-Message': 'Export gateway unavailable.' } })
@@ -1208,6 +1237,7 @@ test('rejects invalid attachments, saves the server filename and bytes, and sign
     await expect(page.getByTestId('toast-error').getByText(detail, { exact: true })).toHaveCount(1)
     await expect(page.getByRole('alert').filter({ hasText: 'Download failed' })).toContainText(detail)
   }
+  await page.clock.fastForward(5_000)
   await download.click()
   await expect(page).toHaveURL(/\/login$/)
   expect(await page.evaluate(() => localStorage.getItem('football-stats.access-token'))).toBeNull()
@@ -1264,7 +1294,7 @@ test.describe('stored football data', () => {
 
     const pastEnd = await page.evaluate(async () => {
       const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}` }
-      const get = (search: string) => fetch(`/api/football/matches?${search}`, { headers })
+      const get = (search: string) => fetch(`/api/v1/football/matches?${search}`, { headers })
       return [await (await get('leagueId=140&offset=100000')).json(), await (await get('leagueId=140&season=1900')).json(), (await get('offset=100001')).status]
     })
     expect(pastEnd).toEqual([
@@ -1278,7 +1308,7 @@ test.describe('stored football data', () => {
 test('regular users are redirected from user management without making admin requests', async ({ page }) => {
   const adminRequests: string[] = []
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname.startsWith('/api/admin/')) adminRequests.push(request.url())
+    if (new URL(request.url()).pathname.startsWith('/api/v1/admin/')) adminRequests.push(request.url())
   })
   await page.goto('/dashboard/admin/users')
   await expect(page).toHaveURL(/\/login$/)
@@ -1299,8 +1329,8 @@ test('regular users are redirected from user management without making admin req
   const statuses = await page.evaluate(async (path) => {
     const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }
     return [
-      (await fetch('/api/admin/users')).status,
-      (await fetch('/api/admin/users', { headers })).status,
+      (await fetch('/api/v1/admin/users')).status,
+      (await fetch('/api/v1/admin/users', { headers })).status,
       (await fetch(path, { method: 'POST', headers, body: '{"enabled":true}' })).status,
     ]
   }, demoAccessPath)
@@ -1328,7 +1358,7 @@ test('admin pages users and can grant and revoke live access without changing sa
     const original = window.fetch.bind(window)
     let attempt = 0
     window.fetch = async (input, init) => {
-      if (String(input).endsWith(path)) {
+      if (String(input).endsWith(path) && init?.body === '{"enabled":true}') {
         if (++attempt === 1) return Response.json({ message: 'User not found.' }, { status: 404 })
         if (attempt === 2) await new Promise<void>((resolve) => window.addEventListener('release-grant', () => resolve(), { once: true }))
       }
@@ -1344,7 +1374,7 @@ test('admin pages users and can grant and revoke live access without changing sa
   await expect(page.getByRole('heading', { name: 'Manage Users' })).toBeVisible()
   await expect(page.getByRole('cell', { name: 'Implicit (admin)' })).toBeVisible()
   const statuses = await page.evaluate(async () => {
-    const postAccess = async (id: string, body: string) => (await fetch(`/api/admin/users/${id}/import-access`, {
+    const postAccess = async (id: string, body: string) => (await fetch(`/api/v1/admin/users/${id}/import-access`, {
       method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}`, 'Content-Type': 'application/json' }, body,
     })).status
     const adminId = '6d4ab441-3b7c-4a9a-8e14-000000000001'
@@ -1379,20 +1409,28 @@ test('admin pages users and can grant and revoke live access without changing sa
   expect(await response.json()).toMatchObject({ role: 'user', canImportFootball: true })
   await expect(page.getByText('Live import access granted to Demo Fan.')).toBeVisible()
   await page.getByRole('button', { name: 'Log out' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  // Check the persisted grant from a fresh page load with independent request windows.
+  await page.goto('/dashboard/downloads')
   await fillLogin(page)
-  await page.getByRole('link', { name: 'Downloads', exact: true }).click()
+  await expect(page).toHaveURL(/\/dashboard\/downloads$/)
+  await expect(page.getByText('Loading league and season choices…')).toBeHidden()
   await chooseOption(page.getByRole('combobox', { name: 'Season start year' }), '2023')
   await chooseOption(page.getByRole('combobox', { name: 'League' }), 'Premier League — England')
   await expect(page.getByText(/Already imported.*will refresh/)).toBeVisible()
   await page.getByRole('button', { name: 'Log out' }).click()
+  await page.goto('/login')
   await fillAdminLogin(page)
   await menu.getByRole('link', { name: 'Manage Users' }).click()
   await page.getByRole('button', { name: 'Revoke live import access for Demo Fan (demo@football-stats.test)' }).click()
   await expect(page.getByText('Live import access revoked for Demo Fan.')).toBeVisible()
   await expect(page.getByTestId('toast-success').getByText('Football import access revoked.', { exact: true })).toHaveCount(1)
   await page.getByRole('button', { name: 'Log out' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await page.goto('/dashboard/downloads')
   await fillLogin(page)
-  await page.getByRole('link', { name: 'Downloads', exact: true }).click()
+  await expect(page).toHaveURL(/\/dashboard\/downloads$/)
+  await expect(page.getByText('Loading league and season choices…')).toBeHidden()
   await chooseOption(page.getByRole('combobox', { name: 'Season start year' }), '2023')
   await chooseOption(page.getByRole('combobox', { name: 'League' }), 'Premier League — England')
   await expect(page.getByText(/Already imported.*will use saved data/)).toBeVisible()
@@ -1401,6 +1439,7 @@ test('admin pages users and can grant and revoke live access without changing sa
 })
 
 test('league links show played scorelines and filter both orientations only after selecting two teams', async ({ page }) => {
+  await page.clock.install()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/login')
   await fillLogin(page)
@@ -1437,6 +1476,7 @@ test('league links show played scorelines and filter both orientations only afte
   await expect.poll(() => results.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await page.setViewportSize({ width: 1100, height: 844 })
+  await page.clock.fastForward(5_000)
   await chooseOption(page.getByRole('combobox', { name: 'Season', exact: true }), '2023')
   await expect(page).toHaveURL(/\/dashboard\/leagues\/39\?season=2023$/)
   await expect(selectedLabel(teamA, 'Any team')).toBeVisible()
@@ -1455,6 +1495,7 @@ test.describe('dashboard league results', () => {
   test.use({ timezoneId: 'Pacific/Kiritimati' })
 
   test('selects an imported year and league, jumps to the last page, and returns to the selected year', async ({ page }) => {
+    await page.clock.install()
     await page.addInitScript(() => sessionStorage.setItem('football-stats.mock-dense-history', 'true'))
     await page.setViewportSize({ width: 1200, height: 844 })
     await page.goto('/dashboard')
@@ -1462,7 +1503,7 @@ test.describe('dashboard league results', () => {
     const year = page.getByRole('combobox', { name: 'Season start year' })
     await expect(selectedLabel(year, '2024')).toBeVisible()
     await expectOptions(year, ['2024', '2023'])
-    const older = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/football/overview' && response.url().endsWith('?season=2023'))
+    const older = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/football/overview' && response.url().endsWith('?season=2023'))
     await year.press('Enter')
     await year.press('ArrowDown')
     await year.press('Enter')
@@ -1480,7 +1521,7 @@ test.describe('dashboard league results', () => {
 
     const matchPage = (offset: number) => page.waitForResponse((response) => {
       const url = new URL(response.url())
-      return url.pathname === '/api/football/matches' && url.searchParams.get('offset') === String(offset)
+      return url.pathname === '/api/v1/football/matches' && url.searchParams.get('offset') === String(offset)
     })
     const firstPage = matchPage(0)
     await page.getByRole('link', { name: 'Premier League' }).press('Enter')
@@ -1522,6 +1563,7 @@ test.describe('dashboard league results', () => {
     await pages.getByRole('button', { name: 'Page 1' }).click()
     await expect(firstRow.locator('time')).toHaveAttribute('datetime', first[0].kickoffAt)
 
+    await page.clock.fastForward(5_000)
     await page.getByRole('link', { name: 'Back to Overview' }).click()
     await expect(page).toHaveURL(/\/dashboard\?season=2024$/)
     await expect(selectedLabel(year, '2024')).toBeVisible()
@@ -1553,7 +1595,7 @@ test.describe('dashboard league results', () => {
 
     const asc = page.waitForResponse((response) => {
       const { pathname, searchParams } = new URL(response.url())
-      return pathname === '/api/football/matches' && searchParams.get('sort') === 'homeElo' && searchParams.get('order') === 'asc'
+      return pathname === '/api/v1/football/matches' && searchParams.get('sort') === 'homeElo' && searchParams.get('order') === 'asc'
     })
     await results.getByRole('button', { name: 'Sort by Home pre-match Elo ascending' }).press('Space')
     const response = await asc
@@ -1582,8 +1624,9 @@ test.describe('dashboard league results', () => {
   })
 
   test('validates direct-link ordering and wires the remaining sortable headers to the API', async ({ page }) => {
+    await page.clock.install()
     await page.goto('/dashboard/leagues/39?season=2024&sort=venueName&order=asc&order=asc')
-    const initial = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/football/matches')
+    const initial = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/football/matches')
     await fillLogin(page)
     const firstResponse = await initial
     expect(firstResponse.status()).toBe(200)
@@ -1592,6 +1635,7 @@ test.describe('dashboard league results', () => {
     await expect(page).toHaveURL(/\?season=2024&sort=venueName$/)
     const results = page.getByRole('region', { name: 'Played match results' })
     await expect(results.locator('[aria-sort="descending"]')).toHaveText('Venue')
+    await page.clock.fastForward(5_000)
     for (const [label, sort, ids] of [
       ['Venue', 'venueName', [20240390, 20240392, 20240391]],
       ['Home', 'homeTeam', [20240390, 20240392, 20240391]],
@@ -1601,7 +1645,7 @@ test.describe('dashboard league results', () => {
     ] as const) {
       const request = page.waitForResponse((response) => {
         const { pathname, searchParams } = new URL(response.url())
-        return pathname === '/api/football/matches' && searchParams.get('sort') === sort && searchParams.get('order') === 'asc'
+        return pathname === '/api/v1/football/matches' && searchParams.get('sort') === sort && searchParams.get('order') === 'asc'
       })
       await results.getByRole('button', { name: `Sort by ${label} ascending`, exact: true }).click()
       const response = await request
@@ -1616,9 +1660,9 @@ test.describe('dashboard league results', () => {
     await expect(results.locator('[aria-sort="ascending"]')).toHaveText('Date (local)')
     const contract = await page.evaluate(async () => {
       const headers = { Authorization: `Bearer ${localStorage.getItem('football-stats.access-token')}` }
-      const get = (query: string) => fetch(`/api/football/matches?leagueId=39&season=2024&playedOnly=true&${query}`, { headers })
+      const get = (query: string) => fetch(`/api/v1/football/matches?leagueId=39&season=2024&playedOnly=true&${query}`, { headers })
       const invalid = await Promise.all(['sort=score', 'sort=', 'sort=homeElo&sort=homeElo', 'order=ASC', 'order=desc&order=asc'].map(async (query) => (await get(query)).status))
-      const unauthorized = (await fetch('/api/football/matches?sort=score')).status
+      const unauthorized = (await fetch('/api/v1/football/matches?sort=score')).status
       const onlyOrder: { rows: MatchRow[] } = await (await get('order=asc')).json()
       const onlySort: { rows: MatchRow[] } = await (await get('sort=venueName')).json()
       return { invalid, unauthorized, onlyOrder: onlyOrder.rows.map(({ id }) => id), onlySort: onlySort.rows.map(({ id }) => id) }
@@ -1637,7 +1681,7 @@ test.describe('dashboard league results', () => {
       let failCatalog = true
       window.addEventListener('restore-catalog', () => { failCatalog = false }, { once: true })
       window.fetch = async (input, init) => {
-        if (failCatalog && new URL(String(input), location.href).pathname === '/api/football/leagues') {
+        if (failCatalog && new URL(String(input), location.href).pathname === '/api/v1/football/leagues') {
           await release
           return Response.json({ message: 'Catalog temporarily unavailable.' }, { status: 503 })
         }
@@ -1665,7 +1709,7 @@ test.describe('dashboard league results', () => {
       let fail = true
       window.addEventListener('restore-matches', () => { fail = false }, { once: true })
       window.fetch = async (input, init) => {
-        if (new URL(String(input), location.href).pathname !== '/api/football/matches') return original(input, init)
+        if (new URL(String(input), location.href).pathname !== '/api/v1/football/matches') return original(input, init)
         if (fail) return Response.json({ message: 'Results temporarily unavailable.' }, { status: 503 })
         const response = await original(input, init)
         const body: { rows: MatchRow[] } = await response.json()
@@ -1693,7 +1737,7 @@ test.describe('dashboard league results', () => {
 test.describe('match details', () => {
   test.use({ timezoneId: 'Pacific/Kiritimati' })
 
-  const detailsApi = '/api/football/matches/20240390'
+  const detailsApi = '/api/v1/football/matches/20240390'
   const statisticsApi = `${detailsApi}/statistics`
   const importStats = (page: Page) => page.getByRole('button', { name: 'Import missing statistics' })
 
@@ -1701,7 +1745,7 @@ test.describe('match details', () => {
     const requests: string[] = []
     page.on('request', (request) => {
       const { pathname } = new URL(request.url())
-      if (pathname.startsWith('/api/football/matches/')) requests.push(`${request.method()} ${pathname}`)
+      if (pathname.startsWith('/api/v1/football/matches/')) requests.push(`${request.method()} ${pathname}`)
     })
     return requests
   }
@@ -1758,13 +1802,13 @@ test.describe('match details', () => {
     await page.getByRole('link', { name: /Match details: Arsenal vs Chelsea/ }).click()
     expect(await (await readAgain).json()).toMatchObject({ awayShots: 7, homeCorners: 0 })
     await expect(awayStats).toHaveText(['1497', '7', '4'])
-    expect(requests).toContain('GET /api/football/matches/20240391')
+    expect(requests).toContain('GET /api/v1/football/matches/20240391')
     expect(requests.filter((request) => request.startsWith('POST'))).toEqual([`POST ${statisticsApi}`])
   })
 
   test('backfills empty team batches on demand even when all four legacy counts are saved', async ({ page }) => {
     const requests = trackMatchRequests(page)
-    const matchUrl = '/api/football/matches/20240391'
+    const matchUrl = '/api/v1/football/matches/20240391'
     await page.goto('/dashboard/matches/20240391')
     const saved = page.waitForResponse((response) => new URL(response.url()).pathname === matchUrl)
     await fillAdminLogin(page)
@@ -1818,7 +1862,7 @@ test.describe('match details', () => {
       const requests = trackMatchRequests(page)
       await page.addInitScript((state) => sessionStorage.setItem('football-stats.mock-provider-state', state), provider)
       await page.goto('/dashboard/matches/20240392')
-      const matchUrl = '/api/football/matches/20240392'
+      const matchUrl = '/api/v1/football/matches/20240392'
       const posted = page.waitForResponse((response) => new URL(response.url()).pathname === `${matchUrl}/statistics`)
       await fillAdminLogin(page)
       await importStats(page).click()
@@ -1853,7 +1897,7 @@ test.describe('match details', () => {
     await expect(page.getByRole('region', { name: 'Brentford vs Arsenal' })).toContainText('Scheduled')
     await expect(page.getByRole('main').getByRole('status')).toHaveText('Shots and corners are unavailable.')
     await expect(importStats(page)).toHaveCount(0)
-    expect(new Set(requests)).toEqual(new Set(['GET /api/football/matches/20240393']))
+    expect(new Set(requests)).toEqual(new Set(['GET /api/v1/football/matches/20240393']))
   })
 
   test('aborts the statistics request on navigation without replaying it on return', async ({ page }) => {
@@ -1912,6 +1956,7 @@ test.describe('match details', () => {
   })
 
   test('opens from the row or its keyboard link and returns to the filtered, sorted page', async ({ page }) => {
+    await page.clock.install()
     await page.addInitScript(() => sessionStorage.setItem('football-stats.mock-dense-history', 'true'))
     await page.setViewportSize({ width: 1200, height: 844 })
     await page.goto('/dashboard/leagues/39?season=2024')
@@ -1927,7 +1972,7 @@ test.describe('match details', () => {
     const sizeRequests: string[] = []
     page.on('request', (request) => {
       const url = new URL(request.url())
-      if (url.pathname === '/api/football/matches') sizeRequests.push(url.searchParams.get('limit')!)
+      if (url.pathname === '/api/v1/football/matches') sizeRequests.push(url.searchParams.get('limit')!)
     })
     const beforeSearch = page.url()
     await sizes.fill('10')
@@ -1939,6 +1984,7 @@ test.describe('match details', () => {
     await expect(pageStatus).toHaveText('Showing 1–10 of 53')
     expect(sizeRequests).toEqual(['10'])
     const results = page.getByRole('region', { name: 'Played match results' })
+    await page.clock.fastForward(5_000)
     await results.getByRole('button', { name: 'Sort by Date (local) ascending' }).press('Enter')
     await expect(pageStatus).toHaveText('Showing 1–10 of 53')
     await page.getByRole('button', { name: 'Page 2', exact: true }).click()
@@ -1952,7 +1998,7 @@ test.describe('match details', () => {
     expect(href).toMatch(/^\/dashboard\/matches\/\d+$/)
     const row = results.getByRole('row').filter({ has: page.locator(`a[href="${href}"]`) })
     const [, , , , , homeElo, awayElo] = await row.getByRole('cell').allTextContents()
-    const request = page.waitForResponse((response) => new URL(response.url()).pathname === href.replace('/dashboard', '/api/football'))
+    const request = page.waitForResponse((response) => new URL(response.url()).pathname === href.replace('/dashboard', '/api/v1/football'))
     await row.getByRole('cell', { name: '2–1' }).click()
     const response = await request
     expect(response.status()).toBe(200)
@@ -1963,6 +2009,7 @@ test.describe('match details', () => {
     await expect(page.getByRole('heading', { name: 'Match details' })).toBeFocused()
     await expect(page.getByRole('region', { name: 'Arsenal', exact: true })).toContainText(`Pre-match Elo${homeElo}`)
     await expect(page.getByRole('region', { name: 'Chelsea', exact: true })).toContainText(`Pre-match Elo${awayElo}`)
+    await page.clock.fastForward(5_000)
     await page.getByRole('link', { name: 'Back to league results' }).press('Enter')
     await expect(page).toHaveURL(source)
     await expect(selectedLabel(teamA, 'Chelsea')).toBeVisible()
@@ -1972,6 +2019,7 @@ test.describe('match details', () => {
     await expect(link).toHaveAttribute('href', href!)
     await link.press('Enter')
     await expect(page).toHaveURL(new URL(href!, source).href)
+    await page.clock.fastForward(5_000)
     await page.goBack()
     await expect(link).toHaveAttribute('href', href!)
   })
@@ -2023,19 +2071,19 @@ test.describe('match details', () => {
     await expect(page.getByRole('region', { name: 'Chelsea', exact: true }).locator('dd').first()).toHaveText('—')
     await expect(page.getByRole('region', { name: 'Arsenal', exact: true }).locator('dd').first()).toHaveText('—')
     await expect(page.getByText('Unknown venue')).toBeVisible()
-    expect(new Set(requests)).toEqual(new Set([`GET ${detailsApi}`, 'GET /api/football/matches/20240391']))
+    expect(new Set(requests)).toEqual(new Set([`GET ${detailsApi}`, 'GET /api/v1/football/matches/20240391']))
   })
 
   test('handles invalid and unknown fixtures without routing outside the dashboard', async ({ page }) => {
     const matchRequests: string[] = []
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname.startsWith('/api/football/matches/')) matchRequests.push(request.url())
+      if (new URL(request.url()).pathname.startsWith('/api/v1/football/matches/')) matchRequests.push(request.url())
     })
     await page.goto('/dashboard/matches/not-an-id')
     await fillAdminLogin(page)
     await expect(page.locator('.match-details').getByRole('alert')).toContainText('Invalid match ID.')
     expect(matchRequests).toEqual([])
-    const missingResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/football/matches/1')
+    const missingResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/football/matches/1')
     await page.goto('/dashboard/matches/1')
     const missing = await missingResponse
     expect(missing.status()).toBe(404)
@@ -2043,9 +2091,9 @@ test.describe('match details', () => {
     expect(new Set(matchRequests)).toEqual(new Set([missing.url()]))
     await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
     const statuses = await page.evaluate(async (authorization) => Promise.all([
-      fetch('/api/football/matches/0', { headers: { authorization } }),
-      fetch('/api/football/matches/20240390?limit=1', { headers: { authorization } }),
-      fetch('/api/football/matches/20240390'),
+      fetch('/api/v1/football/matches/0', { headers: { authorization } }),
+      fetch('/api/v1/football/matches/20240390?limit=1', { headers: { authorization } }),
+      fetch('/api/v1/football/matches/20240390'),
     ]).then((responses) => responses.map((response) => response.status)), missing.request().headers().authorization)
     expect(statuses).toEqual([400, 400, 401])
     await page.getByRole('link', { name: 'Back to Overview' }).click()
@@ -2061,7 +2109,7 @@ test.describe('match details', () => {
       window.addEventListener('restore-match', () => { malformed = '' }, { once: true })
       window.fetch = async (input, init) => {
         const response = await original(input, init)
-        if (!malformed || new URL(String(input), location.href).pathname !== '/api/football/matches/20240390') return response
+        if (!malformed || new URL(String(input), location.href).pathname !== '/api/v1/football/matches/20240390') return response
         const badFields = malformed === 'counts' ? { homeShots: '10' } : { homeStatistics: [{ type: 'Direct Free Kicks' }] }
         return Response.json({ ...await response.json(), ...badFields })
       }
@@ -2081,7 +2129,7 @@ test.describe('match details', () => {
   test('signs out when a protected match details request returns 401', async ({ page }) => {
     await page.addInitScript(() => {
       const original = window.fetch.bind(window)
-      window.fetch = (input, init) => new URL(String(input), location.href).pathname === '/api/football/matches/20240390'
+      window.fetch = (input, init) => new URL(String(input), location.href).pathname === '/api/v1/football/matches/20240390'
         ? Promise.resolve(Response.json({ message: 'Unauthorized' }, { status: 401 })) : original(input, init)
     })
     await page.goto('/login')
@@ -2199,7 +2247,7 @@ test.describe('team profiles', () => {
       const fetchOriginal = window.fetch.bind(window)
       window.fetch = async (input, init) => {
         const response = await fetchOriginal(input, init)
-        if (new URL(String(input), location.href).pathname !== '/api/football/teams' || !response.ok) return response
+        if (new URL(String(input), location.href).pathname !== '/api/v1/football/teams' || !response.ok) return response
         const list = await response.json()
         for (const row of list.rows) {
           if (row.id === 391) row.country = null
@@ -2241,7 +2289,7 @@ test.describe('team profiles', () => {
         const release = new Promise<void>((resolve) => window.addEventListener('test:release-team-choices', () => resolve(), { once: true }))
         const fetchOriginal = window.fetch.bind(window)
         window.fetch = async (input, init) => {
-          if (new URL(String(input), location.href).pathname !== '/api/football/teams') return fetchOriginal(input, init)
+          if (new URL(String(input), location.href).pathname !== '/api/v1/football/teams') return fetchOriginal(input, init)
           await release
           return status === 200
             ? Response.json({ rows: [], limit: 100, offset: 0, total: 0 })
@@ -2269,7 +2317,7 @@ test.describe('team profiles', () => {
   }
 
   test('caps overall history at 50 before splitting and allows one venue to contain all 50', async ({ page }) => {
-    const profilePath = '/api/football/teams/390/profile'
+    const profilePath = '/api/v1/football/teams/390/profile'
     await page.addInitScript(() => sessionStorage.setItem('football-stats.mock-dense-history', 'true'))
     await page.setViewportSize({ width: 1100, height: 844 })
     await page.goto('/dashboard/teams?teamId=390')
@@ -2321,7 +2369,7 @@ test.describe('team profiles', () => {
       const release = new Promise<void>((resolve) => window.addEventListener('test:release-profile', () => resolve(), { once: true }))
       const fetchOriginal = window.fetch.bind(window)
       window.fetch = async (input, init) => {
-        if (new URL(String(input), location.href).pathname === '/api/football/teams/390/profile') await release
+        if (new URL(String(input), location.href).pathname === '/api/v1/football/teams/390/profile') await release
         return fetchOriginal(input, init)
       }
     })

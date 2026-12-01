@@ -1,5 +1,8 @@
 import cors from 'cors'
 import express, { type ErrorRequestHandler } from 'express'
+import { AdminController } from './controllers/admin.controller.js'
+import { AuthController } from './controllers/auth.controller.js'
+import { FootballController } from './controllers/football.controller.js'
 import { databaseError, type Database } from './database.js'
 import { HttpError } from './http-error.js'
 import { authenticate } from './middleware/authenticate.js'
@@ -15,10 +18,13 @@ import { createFootballPredictionsService } from './services/football-prediction
 import { createFootballStatisticsService } from './services/football-statistics.service.js'
 import { createFootballService } from './services/football.service.js'
 
+export const API_PREFIX = '/api/v1'
+
 export async function createApp(db: Database, { secret, origin, footballImport }: {
   secret: string; origin: string; footballImport?: FootballImportOptions
 }) {
   const app = express()
+  const apiRouter = express.Router()
   const auth = createAuthService(db, secret)
   const requireAuth = authenticate(auth)
   const football = createFootballService(db, createFootballHistoryService(footballImport?.api, isFootballImportBusy))
@@ -26,8 +32,12 @@ export async function createApp(db: Database, { secret, origin, footballImport }
   const predictions = createFootballPredictionsService(db, footballImport?.api, isFootballImportBusy)
   const importer = await createFootballImportService(db, footballImport, statistics)
   const download = createFootballDownloadService(football, importer)
+  const authController = new AuthController(auth)
+  const adminController = new AdminController(createAdminService(db))
+  const footballController = new FootballController(football, importer, download, statistics.fetchForMatch, predictions)
+
   app.disable('x-powered-by')
-  app.use('/api', (req, res, next) => {
+  apiRouter.use((req, res, next) => {
     if (req.method === 'OPTIONS') {
       // CORS ends the request itself; leave its status, headers and empty body intact.
       res.set('X-Result-Message', 'CORS preflight completed.')
@@ -47,11 +57,13 @@ export async function createApp(db: Database, { secret, origin, footballImport }
     }
     next()
   })
-  app.use('/api', cors({ origin, allowedHeaders: ['Authorization', 'Content-Type'], methods: ['GET', 'POST'], exposedHeaders: ['Content-Disposition', 'X-Result-Message'] }))
-  app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
-  app.use('/api/auth', express.json({ limit: '16kb' }), authRoutes(auth, requireAuth))
-  app.use('/api/admin', adminRoutes(createAdminService(db), requireAuth))
-  app.use('/api/football', footballRoutes(football, importer, download, statistics.fetchForMatch, predictions, requireAuth))
+  apiRouter.use(cors({ origin, allowedHeaders: ['Authorization', 'Content-Type'], methods: ['GET', 'POST'], exposedHeaders: ['Content-Disposition', 'X-Result-Message'] }))
+  apiRouter.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
+  apiRouter.use('/auth', express.json({ limit: '16kb' }), authRoutes(authController, requireAuth))
+  apiRouter.use('/admin', adminRoutes(adminController, requireAuth))
+  apiRouter.use('/football', footballRoutes(footballController, requireAuth))
+
+  app.use(API_PREFIX, apiRouter)
   app.use((_req, res) => { res.status(404).json({ message: 'Endpoint not found.' }) })
 
   const handleError: ErrorRequestHandler = (error, _req, res, next) => {

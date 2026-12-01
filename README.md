@@ -12,7 +12,7 @@ Football Stats is a web app for exploring imported football data. Sign in to see
 Use Node.js 22.13+ or 24 LTS. For a real-data setup, use Docker Compose or an existing PostgreSQL database:
 
 1. In `backend/`, run `npm ci`, copy `.env.example` to `.env`, and set a strong `JWT_SECRET`. Start PostgreSQL with `docker compose up -d --wait`, or configure your own connection. Run `npm run db:migrate`, then `npm run dev` to start the API at `http://localhost:3000`.
-2. In `frontend/`, copy `.env.example` to `.env.local`, run `npm ci` and `npm run dev`, then open `http://localhost:5173` and sign up. The example uses `http://localhost:3000/api`.
+2. In `frontend/`, copy `.env.example` to `.env.local`, run `npm ci` and `npm run dev`, then open `http://localhost:5173` and sign up. The example uses `http://localhost:3000/api/v1`. Update any existing `VITE_API_BASE_URL` override to include `/api/v1`.
 3. After migrating, run `npm run db:seed` in `backend/` to populate the optional league catalog. To also bootstrap an administrator, provide `ADMIN_EMAIL` and `ADMIN_PASSWORD` securely for that run. To enable live downloads, set `API_FOOTBALL_KEY` in the backend environment and restart the API. The administrator can grant or revoke live API-Football access under **Dashboard → Manage Users**. See the [backend setup](backend/README.md) for details and supported seasons.
 4. In **Dashboard → Downloads**, select a season start year, league, and data type. Every signed-in user can download saved data. Administrators and users with live access can also fetch from API-Football; the backend saves the data to PostgreSQL before returning the CSV.
 

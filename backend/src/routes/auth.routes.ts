@@ -1,11 +1,9 @@
 import { Router, type RequestHandler } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { createAuthController } from '../controllers/auth.controller.js'
-import type { AuthService } from '../services/auth.service.js'
+import type { AuthController } from '../controllers/auth.controller.js'
 
-export function authRoutes(service: AuthService, authenticate: RequestHandler) {
+export function authRoutes(controller: AuthController, authenticate: RequestHandler) {
   const router = Router()
-  const controller = createAuthController(service)
   const limiter = rateLimit({
     windowMs: 15 * 60_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false,
     message: { message: 'Too many authentication requests. Please try again later.' },

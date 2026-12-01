@@ -620,7 +620,8 @@ test('migration, JWT-protected HTTP routes, import updates and SQL rollback', as
   const server = (await createApp(db, { secret, origin })).listen(0, '127.0.0.1')
   t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
   await once(server, 'listening')
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
+  const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const base = `${serverUrl}/api/v1`
   async function request(path: string, body?: unknown, token?: string) {
     const headers = new Headers()
     if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -698,6 +699,23 @@ test('migration, JWT-protected HTTP routes, import updates and SQL rollback', as
         assert.equal((await request(`${path}?${query}`, undefined, token)).status, 400, `${list}: ${query}`)
       }
     }
+  })
+
+  await t.test('unversioned URLs are not aliases and do not run API middleware', async () => {
+    const headers = { Authorization: `Bearer ${token}`, Origin: origin }
+    for (const path of ['/api/auth/me', '/api/admin/users', '/api/football/overview']) {
+      const response = await fetch(serverUrl + path, { headers })
+      assert.equal(response.status, 404, path)
+      assert.deepEqual(await apiJson(response), { message: 'Endpoint not found.' })
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), null)
+      assert.equal(response.headers.get('Cache-Control'), null)
+    }
+
+    const response = await fetch(`${serverUrl}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{',
+    })
+    assert.equal(response.status, 404)
+    assert.deepEqual(await apiJson(response), { message: 'Endpoint not found.' })
   })
 
   await t.test('preflight, implicit HEAD and conditional GET keep HTTP semantics and carry a result message', async () => {
@@ -940,7 +958,7 @@ test('Football API supports delegated imports, downloads and team profile histor
     const server = (await createApp(db, { secret, origin, footballImport })).listen(0, '127.0.0.1')
     t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
     await once(server, 'listening')
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`
     function raw(path: string, token?: string, init?: RequestInit) {
       const headers = new Headers(init?.headers)
       if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -1800,7 +1818,7 @@ test('Predictions GET validates access and returns only matching provider foreca
     return async (path: string, token = admin.token, init?: RequestInit) => {
       const headers = new Headers(init?.headers)
       if (token) headers.set('Authorization', `Bearer ${token}`)
-      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/football${path}`, { ...init, headers })
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/football${path}`, { ...init, headers })
       return { status: res.status, data: await apiJson(res) }
     }
   }
@@ -1997,7 +2015,7 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
     const server = app.listen(0, '127.0.0.1')
     await once(server, 'listening')
     t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`
     async function request(path: string, token?: string, init?: RequestInit) {
       const headers = new Headers(init?.headers)
       if (token !== undefined) headers.set('Authorization', `Bearer ${token}`)

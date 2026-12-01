@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-const endpoint = '/api/football/predictions'
+const endpoint = '/api/v1/football/predictions'
 const dashboardPath = '/dashboard/predictions'
 const first = (page: Page) => page.getByRole('combobox', { name: 'First team' })
 const second = (page: Page) => page.getByRole('combobox', { name: 'Second team' })
@@ -29,7 +29,7 @@ test('restores a protected link and only fetches on submit, in either team order
   const catalogQueries: string[] = []
   page.on('request', (request) => {
     const url = new URL(request.url())
-    if (url.pathname === '/api/football/teams') catalogQueries.push(url.search)
+    if (url.pathname === '/api/v1/football/teams') catalogQueries.push(url.search)
     if (url.pathname === endpoint) {
       expect(request.method()).toBe('GET')
       expect(request.headers().authorization).toMatch(/^Bearer \S+$/)

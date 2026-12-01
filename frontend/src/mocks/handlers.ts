@@ -2,6 +2,7 @@ import { SignJWT, jwtVerify } from 'jose'
 import { http, HttpResponse } from 'msw'
 import { z } from 'zod'
 import mockTeamLogo from '../assets/mock-team.svg?no-inline'
+import { apiBasePath as mockApiBase } from '../config/env'
 import { importAccessSchema, loginSchema, signupSchema, userSchema, type User } from '../schemas/auth'
 import { defaultMatchOrdering, downloadInputSchema, knownMatchStatistics, needsMatchStatistics, predictionInputSchema, readMatchOrdering, type DownloadInput, type MatchDetail, type MatchOrdering, type MatchRow, type PredictionResponse } from '../schemas/football'
 import { parsePageParams } from '../schemas/page'
@@ -212,7 +213,7 @@ function compareMatches(a: MatchRow, b: MatchRow, { sort, order }: MatchOrdering
 }
 
 function mockList(resource: 'leagues' | 'teams' | 'matches') {
-  return http.get(`/api/football/${resource}`, async ({ request }) => {
+  return http.get(`${mockApiBase}/football/${resource}`, async ({ request }) => {
     if (!await bearerUser(request)) return failure('Your session is no longer valid.', 401)
     const params = new URL(request.url).searchParams
     const page = parsePageParams(params)
@@ -283,14 +284,14 @@ function mockStatistics(match: MatchDetail) {
 }
 
 export const handlers = [
-  http.post('/api/auth/login', async ({ request }) => {
+  http.post(`${mockApiBase}/auth/login`, async ({ request }) => {
     const login = loginSchema.safeParse(await request.json().catch(() => null))
     if (!login.success) return failure('Check your email and password.', 400)
     const account = accounts.get(login.data.email)
     if (!account || account.password !== login.data.password) return failure('Incorrect email or password.', 401)
     return issueToken(account.user)
   }),
-  http.post('/api/auth/signup', async ({ request }) => {
+  http.post(`${mockApiBase}/auth/signup`, async ({ request }) => {
     const signup = signupSchema.safeParse(await request.json().catch(() => null))
     if (!signup.success) return failure('Check your account details.', 400)
     const { name, email, password } = signup.data
@@ -299,11 +300,11 @@ export const handlers = [
     accounts.set(email, { user, password })
     return issueToken(user, 201)
   }),
-  http.get('/api/auth/me', async ({ request }) => {
+  http.get(`${mockApiBase}/auth/me`, async ({ request }) => {
     const user = await bearerUser(request)
     return user ? HttpResponse.json({ ...user, message: 'Account details loaded.' }) : failure('Your session is no longer valid.', 401)
   }),
-  http.get('/api/admin/users', async ({ request }) => {
+  http.get(`${mockApiBase}/admin/users`, async ({ request }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     if (user.role !== 'admin') return failure('Administrator access is required.', 403)
@@ -312,7 +313,7 @@ export const handlers = [
     const { limit, offset } = page
     return HttpResponse.json({ rows: [...accounts.values()].slice(offset, offset + limit).map((account) => account.user), limit, offset, total: accounts.size, message: 'Users loaded.' })
   }),
-  http.post('/api/admin/users/:id/import-access', async ({ request, params }) => {
+  http.post(`${mockApiBase}/admin/users/:id/import-access`, async ({ request, params }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     if (user.role !== 'admin') return failure('Administrator access is required.', 403)
@@ -326,7 +327,7 @@ export const handlers = [
     if (account.user.id === demoUserId) sessionStorage.setItem(grantKey, String(input.data.enabled))
     return HttpResponse.json({ ...account.user, message: input.data.enabled ? 'Football import access granted.' : 'Football import access revoked.' })
   }),
-  http.get('/api/football/overview', async ({ request }) => {
+  http.get(`${mockApiBase}/football/overview`, async ({ request }) => {
     if (!await bearerUser(request)) return failure('Your session is no longer valid.', 401)
     const requestedSeason = new URL(request.url).searchParams.get('season')
     const season = Number(requestedSeason ?? Math.max(...storedPairs.map((pair) => pair.season)))
@@ -340,7 +341,7 @@ export const handlers = [
       }),
     })
   }),
-  http.get('/api/football/import-options', async ({ request }) => {
+  http.get(`${mockApiBase}/football/import-options`, async ({ request }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     const latestSeason = currentImportSeason()
@@ -351,7 +352,7 @@ export const handlers = [
       seasons: Array.from({ length: latestSeason - firstImportSeason + 1 }, (_, index) => latestSeason - index),
     })
   }),
-  http.post('/api/football/download', async ({ request }) => {
+  http.post(`${mockApiBase}/football/download`, async ({ request }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     const input = downloadInputSchema.safeParse(await request.json().catch(() => null))
@@ -377,7 +378,7 @@ export const handlers = [
   mockList('leagues'),
   mockList('teams'),
   mockList('matches'),
-  http.get('/api/football/predictions', async ({ request }) => {
+  http.get(`${mockApiBase}/football/predictions`, async ({ request }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     if (!user.canImportFootball) return failure('Live football import access is required.', 403)
@@ -398,14 +399,14 @@ export const handlers = [
       : result.fixture ? 'No prediction is available for the next fixture.' : 'No upcoming fixture found for these teams.'
     return HttpResponse.json({ ...result, message }, { headers: { 'Cache-Control': 'no-store' } })
   }),
-  http.get('/api/football/matches/:matchId', async ({ request, params }) => {
+  http.get(`${mockApiBase}/football/matches/:matchId`, async ({ request, params }) => {
     if (!await bearerUser(request)) return failure('Your session is no longer valid.', 401)
     const id = typeof params.matchId === 'string' ? parsePositiveId(params.matchId) : undefined
     if (!id || new URL(request.url).searchParams.size) return failure('Invalid match detail request.', 400)
     const match = savedMatchDetail(id)
     return match ? HttpResponse.json({ ...match, message: 'Match details loaded.' }) : failure('Match not found.', 404)
   }),
-  http.post('/api/football/matches/:matchId/statistics', async ({ request, params }) => {
+  http.post(`${mockApiBase}/football/matches/:matchId/statistics`, async ({ request, params }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     if (!user.canImportFootball) return failure('Your account is not allowed to import football data.', 403)
@@ -432,7 +433,7 @@ export const handlers = [
     storedStatistics.set(id, snapshot)
     return mockStatistics({ ...match, ...snapshot })
   }),
-  http.get('/api/football/teams/:id/profile', async ({ request, params }) => {
+  http.get(`${mockApiBase}/football/teams/:id/profile`, async ({ request, params }) => {
     const user = await bearerUser(request)
     if (!user) return failure('Your session is no longer valid.', 401)
     const id = typeof params.id === 'string' ? parsePositiveId(params.id) : undefined
