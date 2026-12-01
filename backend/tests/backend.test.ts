@@ -11,11 +11,13 @@ import { promisify } from 'node:util'
 import { PGlite } from '@electric-sql/pglite'
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
 import jwt from 'jsonwebtoken'
-import { Op } from 'sequelize'
+import { DataTypes, Op } from 'sequelize'
 import { createApp } from '../src/app.js'
 import { databaseConfig, footballImportConfig } from '../src/config.js'
 import { countryTiersV1 } from '../src/data/api-football-league-tiers-v1.js'
-import { assertDatabaseReady, createDatabase, databaseError, lockFootballWrites } from '../src/database.js'
+import { assertDatabaseReady, createDatabase, databaseError, lockFootballWrites, type Database } from '../src/database.js'
+import { id, modelDefiner } from '../src/models/define.js'
+import { insertStatistics, readStatistics, type StatisticValue, type TeamStatistic } from '../src/models/match-statistics-v1.js'
 import { createApiFootballClient, type ApiFootballClient } from '../src/services/api-football.client.js'
 import { createFootballSyncService } from '../src/services/football-sync.service.js'
 
@@ -31,16 +33,20 @@ const snapshotsMigration = '20261129014627-add-match-elo-snapshots.ts'
 const tiersMigration = '20261129134539-add-league-tiers.ts'
 const tierBackfill = '20261129135919-backfill-league-tiers.ts'
 const teamStatisticsMigration = '20261129172133-add-match-team-statistics.ts'
+const relationalStatisticsMigration = '20261130000152-relational-match-statistics.ts'
 const adminSeeder = '20261128222900-administrator.ts'
 const leagueSeeder = '20261128225637-football-league-catalog.ts'
 const legacyCliMigrations = [initialMigration, eloMigration, accessMigration]
-const migrations = [...legacyCliMigrations, statsMigration, snapshotsMigration, tiersMigration, tierBackfill, teamStatisticsMigration]
+const migrations = [...legacyCliMigrations, statsMigration, snapshotsMigration, tiersMigration, tierBackfill, teamStatisticsMigration, relationalStatisticsMigration]
 const cjs = (name: string) => name.replace(/\.ts$/, '.cjs')
 const statColumns = ['home_shots', 'away_shots', 'home_corners', 'away_corners'] as const
 const unknownStats = { home_shots: null, away_shots: null, home_corners: null, away_corners: null }
 const batchColumns = ['home_statistics', 'away_statistics'] as const
-const unknownBatches = { home_statistics: null, away_statistics: null }
+const unknownBatches = { home: [], away: [] }
 const unknownElo = { home_elo: null, away_elo: null }
+
+const readBatchesFor = (db: Database, id: number) => db.sequelize.transaction(async (transaction) =>
+  (await readStatistics(db.models, [id], transaction)).get(id) ?? unknownBatches)
 
 async function apiJson(response: Response) {
   assert.match(response.headers.get('Content-Type') ?? '', /^application\/json/)
@@ -361,7 +367,35 @@ test('CLI upgrades .cjs history, match schema and tiers without replay or replac
   assert.match(upgrade, /backfill-league-tiers: migrated/)
   assert.doesNotMatch(upgrade, /add-league-tiers: migrating/)
   await assert.rejects(assertDatabaseReady(db), /db:migrate/)
-  assert.match((await db.cli(['db:migrate'])).stdout, /add-match-team-statistics: migrated/)
+  assert.match((await db.cli(['db:migrate', '--to', teamStatisticsMigration])).stdout, /add-match-team-statistics: migrated/)
+  await assert.rejects(assertDatabaseReady(db), /db:migrate/)
+  const withJsonb = await query.describeTable('matches')
+  for (const column of batchColumns) {
+    assert.equal(withJsonb[column].type, 'JSONB')
+    assert.equal(withJsonb[column].allowNull, true)
+  }
+  const LegacyMatch = modelDefiner(db.sequelize)<{ id: number; home_statistics: unknown; away_statistics: unknown }>(
+    'TestLegacyMatch', 'matches', { id: id(), home_statistics: DataTypes.JSONB, away_statistics: DataTypes.JSONB })
+  const home: TeamStatistic[] = [{ type: 'Repeated label', value: 0 }, { type: 'Repeated label', value: '0' },
+    { type: '__proto__', value: Object.fromEntries<StatisticValue>([
+      ['__proto__', [null, false, {}, [], 2.125, Number.MIN_VALUE, Number.MAX_VALUE]], ['', true]]) },
+    { type: 'null metric', value: null }]
+  const away = [{ type: 'Other side', value: false }]
+  await Match.create({ ...fixture, id: 11 })
+  await LegacyMatch.update({ home_statistics: home, away_statistics: away }, { where: { id: fixture.id } })
+  await LegacyMatch.update({ home_statistics: [], away_statistics: { invalid: true } }, { where: { id: 11 } })
+  assert.deepEqual((await LegacyMatch.findByPk(11))!.get(), { id: 11, home_statistics: [], away_statistics: { invalid: true } })
+  await assert.rejects(db.cli(['db:migrate']), /Invalid legacy statistics for match 11/)
+  assert.equal(await query.tableExists('match_statistics'), false)
+  assert.equal(await Migration.findByPk(relationalStatisticsMigration), null)
+  assert.deepEqual((await LegacyMatch.findByPk(fixture.id))!.get(), { id: fixture.id, home_statistics: home, away_statistics: away })
+  await LegacyMatch.update({ away_statistics: null }, { where: { id: 11 } })
+  const converted = (await db.cli(['db:migrate'])).stdout
+  assert.match(converted, /relational-match-statistics: migrated/)
+  assert.doesNotMatch(converted, /add-match-team-statistics: migrating/)
+  assert.deepEqual(await readBatchesFor(db, fixture.id), { home, away })
+  assert.deepEqual(await readBatchesFor(db, 11), unknownBatches)
+  await Match.destroy({ where: { id: 11 } })
   const { stdout } = await db.cli(['db:migrate:status'])
   for (const name of migrations) assert.ok(stdout.includes(`up ${name}`))
   assert.deepEqual((await Migration.findAll({ order: ['name'] })).map((row) => row.get().name), migrations)
@@ -373,12 +407,11 @@ test('CLI upgrades .cjs history, match schema and tiers without replay or replac
     assert.deepEqual(await LeagueTier.findAll({ where: { league_id: [39, 40, 45] }, raw: true, order: ['league_id'] }), priorTiers)
   }
   await assertPriorTiers()
-  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, ...unknownElo, ...unknownBatches })
+  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, ...unknownElo })
   assert.deepEqual((await Team.findByPk(team.id))!.get(), team)
   const withSnapshots = await query.describeTable('matches')
   for (const column of batchColumns) {
-    assert.equal(withSnapshots[column].type, 'JSONB')
-    assert.equal(withSnapshots[column].allowNull, true)
+    assert.equal(withSnapshots[column], undefined)
   }
   for (const column of Object.keys(unknownElo)) {
     assert.equal(withSnapshots[column].type, 'DOUBLE PRECISION')
@@ -387,10 +420,23 @@ test('CLI upgrades .cjs history, match schema and tiers without replay or replac
   assert.match((await db.cli(['db:migrate'])).stdout, /No migrations were executed/)
   await assertPriorTiers()
   await db.rebuildElo()
-  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, home_elo: 1050, away_elo: 1050, ...unknownBatches })
-  await Match.update({ home_statistics: [{ type: 'New metric', value: 0 }] }, { where: { id: fixture.id } })
+  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...stats, home_elo: 1050, away_elo: 1050 })
+  const newHome = [...home, { type: 'New metric', value: 42 }]
+  await db.sequelize.transaction(async (transaction) => {
+    await db.models.MatchStatistic.destroy({ where: { match_id: fixture.id, side: 'home' }, transaction })
+    await insertStatistics(db.models, [{ matchId: fixture.id, side: 'home', entries: newHome }], transaction)
+  })
   await assert.rejects(db.cli(['db:migrate:undo']), /DISPOSABLE_DB_UNDO/)
   const undoEnv = { DISPOSABLE_DB_UNDO: db.sequelize.getDatabaseName() }
+  await db.cli(['db:migrate:undo'], undoEnv)
+  assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${relationalStatisticsMigration}`))
+  await assert.rejects(assertDatabaseReady(db), /db:migrate/)
+  assert.equal(await query.tableExists('match_statistics'), false)
+  assert.equal(await query.tableExists('match_statistic_value_nodes'), false)
+  assert.deepEqual((await LegacyMatch.findByPk(fixture.id))!.get(), { id: fixture.id, home_statistics: newHome, away_statistics: away })
+  await db.cli(['db:migrate'])
+  assert.deepEqual(await readBatchesFor(db, fixture.id), { home: newHome, away })
+  await db.cli(['db:migrate:undo'], undoEnv)
   await db.cli(['db:migrate:undo'], undoEnv)
   assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${teamStatisticsMigration}`))
   await assert.rejects(assertDatabaseReady(db), /db:migrate/)
@@ -406,10 +452,11 @@ test('CLI upgrades .cjs history, match schema and tiers without replay or replac
   await db.cli(['db:migrate:undo'], undoEnv)
   await db.cli(['db:migrate:undo'], undoEnv)
   await db.cli(['db:migrate:undo'], undoEnv)
+  await db.cli(['db:migrate:undo'], undoEnv)
   assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${tiersMigration}`))
   assert.equal(await query.tableExists('league_tiers'), false)
   assert.deepEqual(await League.findAll({ raw: true }), [storedLeague])
-  assert.deepEqual(await Match.findByPk(fixture.id, { attributes: { exclude: [...batchColumns] }, raw: true }),
+  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }),
     { ...fixture, ...stats, home_elo: 1050, away_elo: 1050 })
   await db.cli(['db:migrate:undo'], undoEnv)
   assert.ok((await db.cli(['db:migrate:status'])).stdout.includes(`down ${snapshotsMigration}`))
@@ -424,7 +471,8 @@ test('CLI upgrades .cjs history, match schema and tiers without replay or replac
   await assert.rejects(db.rebuildElo(), /db:migrate/)
   await db.cli(['db:migrate'])
   assert.equal(await LeagueTier.count(), bundledTiers.length)
-  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...unknownStats, ...unknownElo, ...unknownBatches })
+  assert.deepEqual(await Match.findByPk(fixture.id, { raw: true }), { ...fixture, ...unknownStats, ...unknownElo })
+  assert.deepEqual(await readBatchesFor(db, fixture.id), unknownBatches)
 })
 
 test('CLI status normalizes mixed partial history and rejects gaps without rewriting it', async (t) => {
@@ -838,9 +886,13 @@ test('migration, JWT-protected HTTP routes, import updates and SQL rollback', as
     const stats = { home_shots: 0, away_shots: 9, home_corners: 4, away_corners: null }
     const readStats = async (id: number) => db.models.Match.findByPk(id, { attributes: [...statColumns], raw: true })
     assert.deepEqual(await readStats(10), unknownStats)
-    const batches = { home_statistics: [{ type: 'Home metric', value: 0 }], away_statistics: [{ type: 'Away metric', value: 5 }] }
-    const readBatches = (id: number) => db.models.Match.findByPk(id, { attributes: [...batchColumns], raw: true })
-    await db.models.Match.update({ ...stats, ...batches }, { where: { id: [10, 11] } })
+    const batches = { home: [{ type: 'Home metric', value: { shots: [0] } }], away: [{ type: 'Away metric', value: 5 }] }
+    const readBatches = (id: number) => readBatchesFor(db, id)
+    await db.sequelize.transaction(async (transaction) => {
+      await db.models.Match.update(stats, { where: { id: [10, 11] }, transaction })
+      await insertStatistics(db.models, [10, 11].flatMap((matchId) => (['home', 'away'] as const)
+        .map((side) => ({ matchId, side, entries: batches[side] }))), transaction)
+    })
     omitUnplayedFixture = true
     goals = 3
     await sync(39, 2023)
@@ -891,7 +943,7 @@ test('migration, JWT-protected HTTP routes, import updates and SQL rollback', as
       venueId: 100, venueName: 'Stadium', venueCity: 'London', kickoffAt: '2023-08-12T12:00:00.000Z', round: null, status: 'FT',
       homeTeamId: 1, homeTeam: 'Home', homeLogoUrl: null, awayTeamId: 2, awayTeam: 'Away', awayLogoUrl: null,
       homeGoals: 3, awayGoals: 0, homeElo: 1500, awayElo: 1500, homeShots: 0, awayShots: 9, homeCorners: 4, awayCorners: null,
-      homeStatistics: batches.home_statistics, awayStatistics: batches.away_statistics,
+      homeStatistics: batches.home, awayStatistics: batches.away,
       message: 'Match details loaded.',
     } })
     assert.equal((await request(detailPath)).status, 401)
@@ -936,7 +988,8 @@ test('migration, JWT-protected HTTP routes, import updates and SQL rollback', as
     await sync(39, 2023)
     assert.equal((await db.models.Match.findByPk(10))!.get().home_team_id, away.id)
     assert.deepEqual(await readBatches(10), unknownBatches)
-    assert.equal(await db.models.Match.count({ where: { id: 10, home_statistics: { [Op.is]: null }, away_statistics: { [Op.is]: null } } }), 1)
+    assert.equal(await db.models.MatchStatistic.count({ where: { match_id: 10 } }), 0)
+    assert.equal(await db.models.MatchStatisticValue.count({ where: { match_id: 10 } }), 0)
     assert.deepEqual(await readStats(10), stats) // Legacy columns retain their existing fill-only behavior.
     assert.deepEqual(await readBatches(11), batches)
   })
@@ -1409,8 +1462,8 @@ test('Football API supports delegated imports, downloads and team profile histor
       assert.deepEqual(calls.slice(before), [['leagues', '140', '2023'], ['teams', '140', '2023'], ['fixtures', '140', '2023']])
       assert.deepEqual(statisticsCalls.slice(beforeStats), ['19', '22', '23', '24'])
       assert.deepEqual(await snapshot(19), { home_shots: 0, away_shots: 1, home_corners: 2, away_corners: 3 })
-      const captured = await Match.findByPk(19, { attributes: [...batchColumns], raw: true })
-      assert.deepEqual(captured, { home_statistics: statistic(3, 10, 9).statistics, away_statistics: statistic(4, 9, 4).statistics })
+      const captured = await readBatchesFor(db, 19)
+      assert.deepEqual(captured, { home: statistic(3, 10, 9).statistics, away: statistic(4, 9, 4).statistics })
       assert.deepEqual(await snapshot(22), { home_shots: 18, away_shots: null, home_corners: 0, away_corners: 4 })
       for (const id of [10, 21, 23, 24, 25, 26]) assert.deepEqual(await snapshot(id), unknownStats)
       assert.deepEqual(await snapshot(20), { home_shots: 14, away_shots: 21, home_corners: 0, away_corners: 7 })
@@ -1954,7 +2007,16 @@ test('Predictions GET validates access and returns only matching provider foreca
 test('Match statistics POST retains team metrics, fills missing counts and guards provider quota', async (t) => {
   const db = await embeddedDatabase(t)
   await db.cli(['db:migrate'])
-  const { League, LeagueSeason, Team, Membership, Match, User } = db.models
+  const { League, LeagueSeason, Team, Membership, Match, MatchStatistic, MatchStatisticValue, User } = db.models
+  const query = db.sequelize.getQueryInterface()
+  const matchColumns = await query.describeTable('matches')
+  for (const column of batchColumns) assert.equal(matchColumns[column], undefined)
+  const statisticColumns = await query.describeTable('match_statistics')
+  assert.deepEqual(['number_value', 'string_value', 'boolean_value'].map((column) => statisticColumns[column].type),
+    ['DOUBLE PRECISION', 'TEXT', 'BOOLEAN'])
+  for (const column of ['match_id', 'side', 'position']) assert.equal(statisticColumns[column].primaryKey, true)
+  assert.equal(await MatchStatistic.count(), 0)
+  assert.equal(await MatchStatisticValue.count(), 0)
   const secret = randomUUID()
   const pair = { league_id: 39, season: 2023 }
   await League.create({ id: pair.league_id, name: 'Premier League', country: 'England' })
@@ -2034,7 +2096,7 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
   const app = await start(api)
   const disabled = await start()
   const snapshot = (id: number) => Match.findByPk(id, { attributes: [...statColumns], raw: true })
-  const readBatches = (id: number) => Match.findByPk(id, { attributes: [...batchColumns], raw: true })
+  const readBatches = (id: number) => readBatchesFor(db, id)
   const statisticsCall = (id: number) => `/fixtures/statistics?fixture=${id}`
   const setGrant = (enabled: boolean) => User.update({ can_import_football: enabled }, { where: { id: operator.id } })
 
@@ -2065,7 +2127,7 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
     const expected = { status: 200, data: { match: updated, outcome: 'complete', message: 'Match statistics are complete.' } }
     assert.deepEqual(await app.post(10, operator.token), expected)
     assert.deepEqual(await snapshot(10), { home_shots: 10, away_shots: 7, home_corners: 0, away_corners: 4 })
-    assert.deepEqual(await readBatches(10), { home_statistics: complete[1].statistics, away_statistics: complete[0].statistics })
+    assert.deepEqual(await readBatches(10), { home: complete[1].statistics, away: complete[0].statistics })
     assert.deepEqual(await app.details(10), { status: 200, data: { ...updated, message } })
     assert.deepEqual(await app.post(10), expected)
     assert.deepEqual(await disabled.post(10), expected)
@@ -2095,7 +2157,7 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
     const retry = await app.post(11)
     assert.equal(retry.data.outcome, 'complete')
     assert.deepEqual(await snapshot(11), { home_shots: 10, away_shots: 7, home_corners: 0, away_corners: 4 })
-    assert.deepEqual(await readBatches(11), { home_statistics: stats(1, 10, 3).statistics, away_statistics: stats(2, 7, 9).statistics })
+    assert.deepEqual(await readBatches(11), { home: stats(1, 10, 3).statistics, away: stats(2, 7, 9).statistics })
     assert.equal(calls.at(-1), statisticsCall(11))
   })
 
@@ -2118,7 +2180,7 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
     const partial = { status: 200, data: { match: { ...match, homeStatistics: home }, outcome: 'complete',
       message: 'Some match statistics are unavailable.' } }
     assert.deepEqual(await app.post(25), partial)
-    assert.deepEqual(await readBatches(25), { home_statistics: home, away_statistics: null })
+    assert.deepEqual(await readBatches(25), { home, away: [] })
     assert.deepEqual(await app.details(25), { status: 200, data: { ...partial.data.match, message } })
     assert.deepEqual(await app.post(25), partial) // Cooldown still applies to missing team batches.
     assert.deepEqual(calls.slice(before), [statisticsCall(25)])
@@ -2134,7 +2196,7 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
     const merged = { ...match, homeStatistics, awayStatistics: away }
     const refreshed = { status: 200, data: { match: merged, outcome: 'complete', message: 'Match statistics are complete.' } }
     assert.deepEqual(await app.post(25), refreshed)
-    assert.deepEqual(await readBatches(25), { home_statistics: homeStatistics, away_statistics: away })
+    assert.deepEqual(await readBatches(25), { home: homeStatistics, away })
     assert.deepEqual(await app.details(25), { status: 200, data: { ...merged, message } })
     // A new service instance has no memory of either fetch; eligibility is persisted.
     assert.deepEqual(await (await start(api)).post(25), refreshed)
@@ -2230,5 +2292,45 @@ test('Match statistics POST retains team metrics, fills missing counts and guard
       release.resolve()
       assert.equal((await importing).status, 502)
     }
+  })
+
+  await t.test('typed rows enforce keys and cascade; a failed nested write rolls back counts and replacements', async () => {
+    const original = [{ type: 'Nested', value: { before: ['keep'] } }]
+    await db.sequelize.transaction((transaction) => insertStatistics(db.models, [{ matchId: 29, side: 'home', entries: original }], transaction))
+    const metric = { match_id: 29, side: 'home', position: 0, label: 'Nested', value_kind: 'object',
+      number_value: null, string_value: null, boolean_value: null } as const
+    const failsWith = (code: string) => (error: unknown) => databaseError(error).code === code
+    await assert.rejects(MatchStatistic.create(metric), failsWith('23505'))
+    await assert.rejects(MatchStatistic.create({ ...metric, match_id: 999 }), failsWith('23503'))
+    await assert.rejects(MatchStatistic.create({ ...metric, position: 1, value_kind: 'number' }), failsWith('23514'))
+    const node = { match_id: 29, side: 'home', position: 0, node_index: 3, parent_index: 2, property_key: null,
+      value_kind: 'null', number_value: null, string_value: null, boolean_value: null } as const
+    await assert.rejects(MatchStatisticValue.create(node), failsWith('23503')) // No parent with index 2.
+    await assert.rejects(MatchStatisticValue.create({ ...node, position: 1, parent_index: null }), failsWith('23503')) // No owning metric.
+    await assert.rejects(MatchStatisticValue.create({ ...node, parent_index: 3 }), failsWith('23514')) // No cycles.
+
+    const constraint = 'test_reject_nested_statistic'
+    await query.addConstraint('match_statistic_value_nodes', { type: 'check', fields: ['string_value'], name: constraint,
+      where: { string_value: { [Op.ne]: 'reject this value' } } })
+    const incoming = { type: 'Nested', value: { after: ['reject this value'] } }
+    reply = (id) => batch(id, [complete[0], { team: { id: 1 }, statistics: [...complete[1].statistics, incoming] }])
+    const storageApp = await start(api) // Do not inherit the provider-failure cooldown for fixture 29.
+    try {
+      assert.equal((await storageApp.post(29)).status, 500)
+      assert.deepEqual(await snapshot(29), unknownStats)
+      assert.deepEqual(await readBatches(29), { home: original, away: [] })
+      assert.equal(await MatchStatistic.count({ where: { match_id: 29 } }), 1)
+      assert.equal(await MatchStatisticValue.count({ where: { match_id: 29 } }), 2)
+    } finally {
+      await query.removeConstraint('match_statistic_value_nodes', constraint)
+    }
+
+    assert.equal((await (await start(api)).post(29)).data.outcome, 'complete')
+    assert.deepEqual(await readBatches(29), { home: [incoming, ...complete[1].statistics], away: complete[0].statistics })
+    assert.equal(await MatchStatisticValue.count({ where: { match_id: 29 } }), 2)
+    await Match.destroy({ where: { id: 29 } })
+    assert.equal(await MatchStatistic.count({ where: { match_id: 29 } }), 0)
+    assert.equal(await MatchStatisticValue.count({ where: { match_id: 29 } }), 0)
+    assert.equal((await app.details(29)).status, 404)
   })
 })

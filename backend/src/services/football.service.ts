@@ -1,6 +1,7 @@
 import { cast, col, fn, Op, Transaction, type IncludeOptions, type OrderItem, type WhereOptions } from 'sequelize'
 import type { Database } from '../database.js'
 import { HttpError } from '../http-error.js'
+import { readStatistics } from '../models/match-statistics-v1.js'
 import { finishedMatchStatuses } from './elo.service.js'
 import { createFootballHistoryService, historyLimit } from './football-history.service.js'
 import { readPage, type Pagination } from './read-page.js'
@@ -18,7 +19,6 @@ const bySeason = (leagueId?: number, season?: number) => ({
   ...(leagueId === undefined ? {} : { league_id: leagueId }), ...(season === undefined ? {} : { season }),
 })
 const completed = { status: finishedMatchStatuses, home_goals: { [Op.ne]: null }, away_goals: { [Op.ne]: null } }
-const internalStatistics = ['home_statistics', 'away_statistics']
 // Match String.trim() in matchListRow, independent of the database's whitespace classification.
 const blankVenueName = '^[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$'
 
@@ -72,7 +72,7 @@ export function createFootballService({ sequelize, models }: Database, providerH
 
   function findMatches(where: WhereOptions, options: Partial<Pagination> & { transaction?: Transaction }) {
     return Match.findAll({
-      where, attributes: { exclude: internalStatistics },
+      where,
       include: matchIncludes('base'),
       order: [['kickoff_at', 'DESC'], ['id', 'DESC']], ...options,
     })
@@ -97,14 +97,23 @@ export function createFootballService({ sequelize, models }: Database, providerH
   }
 
   async function matchDetails(id: number, transaction?: Transaction) {
+    // Keep fixture identity, counts, and both sets of rows on one snapshot. The
+    // enrichment caller already holds the football write lock in its transaction.
+    if (transaction) return readMatchDetails(id, transaction)
+    return sequelize.transaction({ isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ },
+      (snapshot) => readMatchDetails(id, snapshot))
+  }
+
+  async function readMatchDetails(id: number, transaction: Transaction) {
     const row = await Match.findByPk(id, { include: matchIncludes('detail'), transaction })
     if (!row) throw new HttpError(404, 'Match not found.')
-    const { home_shots, away_shots, home_corners, away_corners, home_statistics, away_statistics } = row.get()
+    const { home_shots, away_shots, home_corners, away_corners } = row.get()
+    const batches = (await readStatistics(models, [id], transaction)).get(id)
     return { ...matchListRow(row), leagueCountry: (row.get('league') as { country: string }).country,
       venueCity: (row.get('venue') as { city: string | null } | null)?.city ?? null,
       homeShots: home_shots ?? null, awayShots: away_shots ?? null,
       homeCorners: home_corners ?? null, awayCorners: away_corners ?? null,
-      homeStatistics: home_statistics ?? [], awayStatistics: away_statistics ?? [] }
+      homeStatistics: batches?.home ?? [], awayStatistics: batches?.away ?? [] }
   }
 
   return {
@@ -174,7 +183,7 @@ export function createFootballService({ sequelize, models }: Database, providerH
       return readPage(sequelize, { limit, offset }, (transaction) => Match.count({ where, transaction }), async (transaction) => {
         // All includes are to-one, so order by the joined values before applying LIMIT/OFFSET.
         const entries = await Match.findAll({
-          where, attributes: { exclude: internalStatistics }, include: matchIncludes('list'), subQuery: false,
+          where, include: matchIncludes('list'), subQuery: false,
           order: matchListOrder(sort, order), limit, offset, transaction,
         })
         return entries.map(matchListRow)

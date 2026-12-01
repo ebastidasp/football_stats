@@ -91,7 +91,7 @@ export function createFootballSyncService(db: Database, api: ApiFootballClient) 
       await Match.bulkCreate(matches, { transaction, returning: false, updateOnDuplicate: [
         'league_id', 'season', 'home_team_id', 'away_team_id', 'venue_id', 'kickoff_at', 'round', 'status', 'home_goals', 'away_goals',
       ] })
-      if (corrected.length) await Match.update({ home_statistics: null, away_statistics: null }, { where: { id: corrected }, transaction })
+      if (corrected.length) await db.models.MatchStatistic.destroy({ where: { match_id: corrected }, transaction })
       await rebuildTeamElo(db, transaction)
     })
     return { leagueId, season, teams: teams.size, matches: matches.length }

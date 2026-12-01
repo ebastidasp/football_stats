@@ -1,9 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { col, fn, Op, where } from 'sequelize'
+import { Op } from 'sequelize'
 import { z } from 'zod'
 import { lockFootballWrites, type Database } from '../database.js'
 import { HttpError } from '../http-error.js'
-import type { StatisticValue, TeamStatistic } from '../models/football.js'
+import { insertStatistics, type StatisticValue, type TeamStatistic } from '../models/match-statistics-v1.js'
 import type { ApiFootballClient } from './api-football.client.js'
 import { providerId } from './api-football.schemas.js'
 import { finishedMatchStatuses } from './elo.service.js'
@@ -24,8 +24,8 @@ type ReadMatch = FootballService['matchDetails']
 type MatchDetail = Awaited<ReturnType<ReadMatch>>
 type FixtureIdentity = Pick<MatchDetail, 'id' | 'leagueId' | 'season' | 'homeTeamId' | 'awayTeamId'>
 const batches = [
-  ['home_statistics', 'homeTeamId', 'homeStatistics'],
-  ['away_statistics', 'awayTeamId', 'awayStatistics'],
+  ['home', 'homeTeamId', 'homeStatistics'],
+  ['away', 'awayTeamId', 'awayStatistics'],
 ] as const
 const fields = [
   ['homeShots', 'home_shots', 'homeTeamId', 'Total Shots'],
@@ -139,17 +139,21 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
       if (!sameFixture(match, current)) throw fixtureChanged()
       requireFinished(current)
 
-      const patch: Partial<Record<Column, number> & Record<typeof batches[number][0], TeamStatistic[]>> = {}
+      const patch: Partial<Record<Column, number>> = {}
       for (const [field, column, team, metric] of fields) {
         const value = teams.get(current[team])?.counts.get(metric)
         if (current[field] === null && value != null) patch[column] = value
       }
-      for (const [column, team, field] of batches) {
+      const replacements = batches.flatMap(([side, team, field]) => {
         const incoming = teams.get(current[team])?.statistics
-        if (incoming?.length) patch[column] = mergeStatistics(current[field], incoming)
+        return incoming?.length ? [{ matchId: match.id, side, entries: mergeStatistics(current[field], incoming) }] : []
+      })
+      if (!Object.keys(patch).length && !replacements.length) return resultFor(current)
+      if (Object.keys(patch).length) await db.models.Match.update(patch, { where: { id: match.id }, transaction })
+      if (replacements.length) {
+        await db.models.MatchStatistic.destroy({ where: { match_id: match.id, side: replacements.map(({ side }) => side) }, transaction })
+        await insertStatistics(db.models, replacements, transaction)
       }
-      if (!Object.keys(patch).length) return resultFor(current)
-      await db.models.Match.update(patch, { where: { id: match.id }, transaction })
       return resultFor(await readMatch(match.id, transaction))
     })
   }
@@ -192,10 +196,9 @@ export function createFootballStatisticsService(db: Database, readMatch: ReadMat
     try {
       const candidates = await db.models.Match.findAll({
         attributes: ['id'], order: [['id', 'ASC']],
+        include: ['homeBatch', 'awayBatch'].map((association) => ({ association, required: false, attributes: [] })),
         where: { league_id: leagueId, season, status: finishedMatchStatuses,
-          [Op.or]: [...fields.map(([, column]) => ({ [column]: null })), ...batches.flatMap(([column]) => [
-            { [column]: { [Op.is]: null } }, where(fn('jsonb_array_length', col(column)), 0),
-          ])] },
+          [Op.or]: [...fields.map(([, column]) => ({ [column]: null })), { '$homeBatch.match_id$': null }, { '$awayBatch.match_id$': null }] },
       })
       summary.candidates = candidates.length
       let nextStart = 0
